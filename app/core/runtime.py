@@ -1,5 +1,7 @@
 import os
+
 from loguru import logger
+from sqlalchemy.exc import SQLAlchemyError
 
 # Vercel serverless has no persistent process
 IS_SERVERLESS = bool(os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
@@ -17,5 +19,5 @@ def run_request_tick() -> None:
             simulation_service.tick(db)
         finally:
             db.close()
-    except Exception:
-        logger.warning("Request-tick failed (non-fatal)")
+    except SQLAlchemyError as exc:
+        logger.warning("Request-tick failed (non-fatal): {e}", e=exc)

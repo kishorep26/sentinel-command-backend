@@ -1,6 +1,7 @@
 from unittest.mock import patch
-from tests.conftest import AUTH_HEADERS
+
 from app.models.models import AgentDB
+from tests.conftest import AUTH_HEADERS
 
 
 def _seed_agent(db, atype="fire", name=None):

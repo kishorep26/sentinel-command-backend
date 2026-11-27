@@ -3,9 +3,10 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from loguru import logger
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
-from loguru import logger
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
 from app.core.database import SessionLocal, engine
@@ -20,7 +21,9 @@ from app.services import dispatch as dispatch_service
 from app.services import simulation as simulation_service
 from app.websocket.manager import ws_manager
 
-def _bootstrap_db() -> None:
+
+def _bootstrap_db() -> bool:
+    """Create tables and seed data. Returns True on success."""
     try:
         create_tables(engine)
         db = SessionLocal()
@@ -31,8 +34,10 @@ def _bootstrap_db() -> None:
         finally:
             db.close()
         logger.info("Database bootstrap complete")
-    except Exception:
-        logger.exception("Database bootstrap failed — will retry on first request")
+    except SQLAlchemyError:
+        logger.exception("Database bootstrap failed — will retry on next request")
+        return False
+    return True
 
 
 async def _simulation_loop() -> None:
@@ -46,7 +51,7 @@ async def _simulation_loop() -> None:
                 await ws_manager.broadcast_state(db)
             finally:
                 db.close()
-        except Exception:
+        except SQLAlchemyError:
             logger.exception("Simulation tick failed")
 
 
@@ -54,7 +59,7 @@ async def _simulation_loop() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
-    _bootstrap_db()
+    app.state.db_ready = _bootstrap_db()
     if IS_SERVERLESS:
         logger.info("Running in serverless mode — background loop disabled")
     else:
@@ -93,11 +98,7 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def lazy_bootstrap(request, call_next):
         if not getattr(app.state, "db_ready", False):
-            try:
-                _bootstrap_db()
-                app.state.db_ready = True
-            except Exception:
-                pass
+            app.state.db_ready = _bootstrap_db()
         return await call_next(request)
 
     return app

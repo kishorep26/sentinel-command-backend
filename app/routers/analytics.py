@@ -1,17 +1,17 @@
 import math
 import random
-from fastapi import APIRouter, Depends
-from sqlalchemy.orm import Session
 
-from app.core.database import get_session
-from app.models.models import IncidentDB, AgentDB, StatsDB, IncidentHistoryDB
-from app.schemas.schemas import StatsOut, IncidentHistoryOut
+from fastapi import APIRouter
+
+from app.core.database import DbSession
+from app.models.models import AgentDB, IncidentDB, IncidentHistoryDB, StatsDB
+from app.schemas.schemas import IncidentHistoryOut, StatsOut
 
 router = APIRouter(tags=["analytics"])
 
 
 @router.get("/stats", response_model=StatsOut)
-def get_stats(db: Session = Depends(get_session)):
+def get_stats(db: DbSession):
     from app.core.runtime import run_request_tick
     run_request_tick()
     active = db.query(IncidentDB).filter(IncidentDB.status != "resolved").count()
@@ -32,12 +32,12 @@ def get_stats(db: Session = Depends(get_session)):
 
 
 @router.get("/incident-history", response_model=list[IncidentHistoryOut])
-def get_incident_history(db: Session = Depends(get_session)):
+def get_incident_history(db: DbSession):
     return db.query(IncidentHistoryDB).order_by(IncidentHistoryDB.timestamp.desc()).limit(50).all()
 
 
 @router.get("/analytics/prediction")
-def predict_risk_zones(db: Session = Depends(get_session)):
+def predict_risk_zones(db: DbSession):
     incidents = db.query(IncidentDB).all()
     if len(incidents) < 5:
         return {"status": "insufficient_data", "message": "Need at least 5 incidents"}

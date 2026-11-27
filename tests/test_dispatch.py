@@ -1,5 +1,6 @@
 import pytest
-from app.services.dispatch import haversine, INCIDENT_TYPE_MAP
+
+from app.services.dispatch import INCIDENT_TYPE_MAP, haversine
 
 
 def test_haversine_same_point():

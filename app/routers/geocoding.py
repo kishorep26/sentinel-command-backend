@@ -1,5 +1,5 @@
-from fastapi import APIRouter, HTTPException, Query
 import httpx
+from fastapi import APIRouter, HTTPException, Query
 
 router = APIRouter(tags=["geocoding"])
 
@@ -18,8 +18,8 @@ def search_address(query: str = Query(..., min_length=3)):
             {"lat": float(r["lat"]), "lon": float(r["lon"]), "address": r["display_name"]}
             for r in resp.json()
         ]
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Address search failed: {exc}")
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        raise HTTPException(status_code=500, detail=f"Address search failed: {exc}") from exc
 
 
 @router.post("/classify-incident")
