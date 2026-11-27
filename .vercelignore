@@ -13,3 +13,4 @@ tests/
 migrations/
 alembic.ini
 requirements-dev.txt
+pytest.ini
