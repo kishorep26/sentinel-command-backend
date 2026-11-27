@@ -15,20 +15,27 @@ A robust FastAPI-based backend service for the Sentinel Command security monitor
 - Modular API structure with organized routes
 
 ## Technology Stack
-- Backend Framework: Python, FastAPI
-- ORM: SQLAlchemy, Pydantic
-- Database: SQLite/PostgreSQL compatible
-- HTTP Client: httpx, httpcore
-- API Documentation: Swagger/OpenAPI (auto-generated)
-- Deployment: Vercel-compatible configuration
+- Runtime: Python 3.14
+- Web framework: FastAPI 0.165 on Starlette 1.10, served by Uvicorn 0.54 (WebSockets enabled)
+- Data: SQLAlchemy 2.1 ORM, Alembic 1.20 migrations, PostgreSQL via psycopg 3 (SQLite for tests)
+- Validation and settings: Pydantic 2.14, pydantic-settings 2.16
+- Auth: Clerk JWTs verified with PyJWT against the Clerk JWKS endpoint; API key for admin routes
+- AI triage: Groq (Llama 3.3 70B) with a keyword fallback
+- Rate limiting: slowapi; logging: loguru
+- Quality: pytest 9 (warnings treated as errors), ruff, pip-audit in CI
+- API docs: Swagger/OpenAPI (auto-generated)
 
 ## Getting Started
-1. Install dependencies: pip install -r requirements.txt
-2. Set up environment variables for database connection
-3. Initialize database: python database.py (creates tables)
-4. Run the server: uvicorn main:app --reload
-5. Access API documentation at http://localhost:8000/docs
-6. Test API endpoints using Swagger UI or Postman
+1. Create a Python 3.14 virtualenv: `python3.14 -m venv .venv && source .venv/bin/activate`
+2. Install dependencies: `pip install -r requirements-dev.txt`
+3. Copy `.env.example` to `.env` and set `DATABASE_URL` (PostgreSQL or `sqlite:///dev.db`)
+4. Apply migrations: `alembic upgrade head` (tables and seed data are also created on startup)
+5. Run the server: `uvicorn app.main:app --reload`
+6. Open the API docs at http://localhost:8000/docs
+7. Lint and test: `ruff check app tests migrations api && pytest`
 
 ## Deployment
-Configured for deployment on Vercel with Python runtime. Also compatible with AWS Lambda, Google Cloud Run, or any Python hosting platform.
+- Vercel: serverless Python 3.14 function (`api/index.py`, `vercel.json`); the simulation advances on each request instead of in a background loop.
+- Render: long-running Uvicorn service (`render.yaml`) with the background simulation loop and live WebSocket updates at `/ws/updates`.
+
+The Python version for both is read from `.python-version`.
