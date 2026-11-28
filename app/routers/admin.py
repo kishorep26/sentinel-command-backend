@@ -1,8 +1,11 @@
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
 
-from app.core.database import get_session
+from fastapi import APIRouter, Depends, HTTPException
+from loguru import logger
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.core.database import DbSession
 from app.core.security import verify_api_key
 from app.models.models import AgentDB, IncidentDB, IncidentHistoryDB, StatsDB
 
@@ -15,14 +18,13 @@ def root():
 
 
 @router.get("/health")
-def health(db: Session = Depends(get_session)):
-    from sqlalchemy import text
+def health(db: DbSession):
     db_ok = False
     try:
         db.execute(text("SELECT 1"))
         db_ok = True
-    except Exception:
-        pass
+    except SQLAlchemyError as exc:
+        logger.warning("Health check DB ping failed: {e}", e=exc)
     return {
         "status": "healthy" if db_ok else "degraded",
         "database": "connected" if db_ok else "unreachable",
@@ -31,7 +33,7 @@ def health(db: Session = Depends(get_session)):
 
 
 @router.post("/reset", dependencies=[Depends(verify_api_key)])
-def reset_system(db: Session = Depends(get_session)):
+def reset_system(db: DbSession):
     try:
         db.query(IncidentHistoryDB).delete()
         db.query(IncidentDB).delete()
@@ -65,6 +67,6 @@ def reset_system(db: Session = Depends(get_session)):
 
         db.commit()
         return {"status": "reset_complete", "message": "System reset to factory state"}
-    except Exception as exc:
+    except SQLAlchemyError as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=str(exc)) from exc

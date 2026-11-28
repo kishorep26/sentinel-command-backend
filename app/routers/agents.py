@@ -1,8 +1,8 @@
 from datetime import datetime
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
-from sqlalchemy.orm import Session
 
-from app.core.database import get_session
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+
+from app.core.database import DbSession
 from app.models.models import AgentDB, IncidentDB, IncidentHistoryDB
 from app.schemas.schemas import AgentOut
 from app.services.dispatch import INCIDENT_TYPE_MAP, haversine
@@ -35,14 +35,14 @@ def _to_out(agent: AgentDB) -> AgentOut:
 
 
 @router.get("/agents", response_model=list[AgentOut])
-def get_agents(db: Session = Depends(get_session)):
+def get_agents(db: DbSession):
     from app.core.runtime import run_request_tick
     run_request_tick()
     return [_to_out(a) for a in db.query(AgentDB).all()]
 
 
 @router.post("/assign-agent")
-def assign_agent(incident_id: int, db: Session = Depends(get_session)):
+def assign_agent(incident_id: int, db: DbSession):
     incident = db.query(IncidentDB).filter(IncidentDB.id == incident_id).first()
     if not incident:
         from fastapi import HTTPException

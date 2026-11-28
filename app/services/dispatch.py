@@ -1,8 +1,9 @@
 import math
 import random
 from datetime import datetime
-from sqlalchemy.orm import Session
+
 from loguru import logger
+from sqlalchemy.orm import Session
 
 from app.models.models import AgentDB, IncidentDB, IncidentHistoryDB, StatsDB
 

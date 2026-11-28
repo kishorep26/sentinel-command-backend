@@ -1,7 +1,8 @@
 import random
 from datetime import datetime
-from sqlalchemy.orm import Session
+
 from loguru import logger
+from sqlalchemy.orm import Session
 
 from app.models.models import AgentDB, IncidentDB
 
@@ -36,10 +37,9 @@ def _auto_resolve_stale(db: Session) -> None:
 def _update_agents(db: Session) -> None:
     agents = db.query(AgentDB).all()
     for agent in agents:
-        if agent.role == "reserve_unit" and agent.status == "available":
-            if random.random() < 0.2:
-                db.delete(agent)
-                continue
+        if agent.role == "reserve_unit" and agent.status == "available" and random.random() < 0.2:
+            db.delete(agent)
+            continue
 
         if agent.status == "available":
             agent.stress = max(0.0, agent.stress - 0.5)

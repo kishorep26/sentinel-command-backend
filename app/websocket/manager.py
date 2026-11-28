@@ -1,5 +1,6 @@
 import json
-from fastapi import WebSocket
+
+from fastapi import WebSocket, WebSocketDisconnect
 from loguru import logger
 from sqlalchemy.orm import Session
 
@@ -16,7 +17,6 @@ class ConnectionManager:
         logger.info("WebSocket client connected ({n} total)", n=len(self._connections))
 
     def disconnect(self, ws: WebSocket) -> None:
-        self._connections.discard(ws) if hasattr(self._connections, "discard") else None
         if ws in self._connections:
             self._connections.remove(ws)
         logger.info("WebSocket client disconnected ({n} remaining)", n=len(self._connections))
@@ -26,7 +26,8 @@ class ConnectionManager:
         for ws in list(self._connections):
             try:
                 await ws.send_text(json.dumps(data))
-            except Exception:
+            except (WebSocketDisconnect, RuntimeError, OSError):
+                # client went away mid-send (closed socket / dropped connection)
                 dead.append(ws)
         for ws in dead:
             self.disconnect(ws)

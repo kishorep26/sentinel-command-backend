@@ -1,7 +1,7 @@
 services:
   - type: web
     name: sentinel-command-backend
-    env: python
+    runtime: python
     plan: free
     region: oregon
     buildCommand: pip install -r requirements.txt && alembic upgrade head

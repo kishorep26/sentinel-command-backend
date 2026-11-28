@@ -1,4 +1,6 @@
 import json
+
+from groq import Groq, GroqError
 from loguru import logger
 
 from app.core.config import settings
@@ -37,7 +39,6 @@ def ai_classify_multi(description: str) -> list[dict]:
         return keyword_classify(description)
 
     try:
-        from groq import Groq
         client = Groq(api_key=settings.groq_api_key)
         completion = client.chat.completions.create(
             model="llama-3.3-70b-versatile",
@@ -85,7 +86,7 @@ def ai_classify_multi(description: str) -> list[dict]:
             logger.info("AI identified {n} incident type(s): {types}", n=len(result), types=[r["type"] for r in result])
             return result
 
-    except Exception as exc:
+    except (GroqError, ValueError, TypeError, AttributeError) as exc:
         logger.warning("Groq AI failed ({e}) — falling back to keywords", e=exc)
 
     return keyword_classify(description)

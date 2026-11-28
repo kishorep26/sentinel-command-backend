@@ -51,9 +51,10 @@ def test_simulation_tick_refueling_agent(db):
 
 
 def test_simulation_busy_agent_gains_stress(db):
-    from app.services.simulation import tick
-    from app.models.models import IncidentDB
     from datetime import datetime
+
+    from app.models.models import IncidentDB
+    from app.services.simulation import tick
 
     inc = IncidentDB(type="fire", lat=40.78, lon=-73.97, description="test", status="active", timestamp=datetime.now(), created_at=datetime.now())
     db.add(inc)

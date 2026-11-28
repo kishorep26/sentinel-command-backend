@@ -1,12 +1,13 @@
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
-from loguru import logger
 
-from app.core.database import get_session
+from fastapi import APIRouter, Depends, HTTPException
+from loguru import logger
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.core.database import DbSession
 from app.core.security import verify_api_key
 from app.models.models import IncidentDB, StatsDB
-from app.schemas.schemas import IncidentIn, IncidentOut, IncidentLoc
+from app.schemas.schemas import IncidentIn, IncidentLoc, IncidentOut
 from app.services import ai as ai_service
 from app.services import dispatch as dispatch_service
 from app.services.dispatch import INCIDENT_TYPE_MAP
@@ -26,12 +27,12 @@ def _to_out(incident: IncidentDB) -> IncidentOut:
 
 
 @router.get("/incidents", response_model=list[IncidentOut])
-def get_incidents(db: Session = Depends(get_session)):
+def get_incidents(db: DbSession):
     return [_to_out(i) for i in db.query(IncidentDB).all()]
 
 
 @router.post("/incidents", response_model=list[IncidentOut], dependencies=[Depends(verify_api_key)])
-def create_incident(incident: IncidentIn, db: Session = Depends(get_session)):
+def create_incident(incident: IncidentIn, db: DbSession):
     """
     Create one or more incidents from a situation report.
     Complex emergencies (e.g. fire + casualties + crime) produce multiple incidents,
@@ -73,14 +74,14 @@ def create_incident(incident: IncidentIn, db: Session = Depends(get_session)):
         logger.info("Created {n} incident(s) from single report", n=len(created))
         return created
 
-    except Exception as exc:
+    except SQLAlchemyError as exc:
         db.rollback()
         logger.exception("Error creating incident(s)")
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @router.put("/incidents/{incident_id}/resolve", response_model=IncidentOut, dependencies=[Depends(verify_api_key)])
-def resolve_incident(incident_id: int, db: Session = Depends(get_session)):
+def resolve_incident(incident_id: int, db: DbSession):
     from app.models.models import AgentDB, IncidentHistoryDB
 
     incident = db.query(IncidentDB).filter(IncidentDB.id == incident_id).first()

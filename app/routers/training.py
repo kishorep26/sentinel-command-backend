@@ -1,12 +1,12 @@
 from datetime import datetime
-from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
-from pydantic import BaseModel
-from loguru import logger
 
-from app.core.database import get_session
-from app.core.clerk_auth import verify_clerk_token, require_instructor, get_user_id
+from fastapi import APIRouter, Depends, HTTPException
+from loguru import logger
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.core.clerk_auth import Claims, UserId, require_instructor
+from app.core.database import DbSession
 from app.models.models import ScenarioDB, TrainingSessionDB
 
 router = APIRouter(tags=["training"], prefix="/training")
@@ -43,7 +43,7 @@ class ScenarioOut(BaseModel):
 
 class SessionStartIn(BaseModel):
     scenario_id: int
-    trainee_name: Optional[str] = None
+    trainee_name: str | None = None
 
 
 class EventResultIn(BaseModel):
@@ -62,7 +62,7 @@ class SessionOut(BaseModel):
     scenario_id: int
     scenario_name: str
     trainee_id: str
-    trainee_name: Optional[str]
+    trainee_name: str | None
     status: str
     score: int
     max_score: int
@@ -70,7 +70,7 @@ class SessionOut(BaseModel):
     total_dispatches: int
     avg_response_ms: int
     started_at: datetime
-    completed_at: Optional[datetime]
+    completed_at: datetime | None
     event_results: list
     model_config = {"from_attributes": True}
 
@@ -166,12 +166,12 @@ def seed_scenarios(db: Session) -> None:
 # ── Routes ─────────────────────────────────────────────────────────────────────
 
 @router.get("/scenarios", response_model=list[ScenarioOut])
-def list_scenarios(db: Session = Depends(get_session)):
+def list_scenarios(db: DbSession):
     return db.query(ScenarioDB).order_by(ScenarioDB.difficulty).all()
 
 
 @router.get("/scenarios/{scenario_id}", response_model=ScenarioOut)
-def get_scenario(scenario_id: int, db: Session = Depends(get_session)):
+def get_scenario(scenario_id: int, db: DbSession):
     s = db.query(ScenarioDB).filter(ScenarioDB.id == scenario_id).first()
     if not s:
         raise HTTPException(status_code=404, detail="Scenario not found")
@@ -181,8 +181,8 @@ def get_scenario(scenario_id: int, db: Session = Depends(get_session)):
 @router.post("/scenarios", response_model=ScenarioOut, dependencies=[Depends(require_instructor)])
 def create_scenario(
     body: ScenarioCreate,
-    db: Session = Depends(get_session),
-    claims: dict = Depends(verify_clerk_token),
+    db: DbSession,
+    claims: Claims,
 ):
     scenario = ScenarioDB(
         name=body.name,
@@ -202,8 +202,8 @@ def create_scenario(
 @router.post("/sessions/start", response_model=SessionOut)
 def start_session(
     body: SessionStartIn,
-    db: Session = Depends(get_session),
-    user_id: str = Depends(get_user_id),
+    db: DbSession,
+    user_id: UserId,
 ):
     scenario = db.query(ScenarioDB).filter(ScenarioDB.id == body.scenario_id).first()
     if not scenario:
@@ -227,8 +227,8 @@ def start_session(
 def complete_session(
     session_id: int,
     body: SessionCompleteIn,
-    db: Session = Depends(get_session),
-    user_id: str = Depends(get_user_id),
+    db: DbSession,
+    user_id: UserId,
 ):
     session = db.query(TrainingSessionDB).filter(
         TrainingSessionDB.id == session_id,
@@ -260,8 +260,8 @@ def complete_session(
 
 @router.get("/sessions", response_model=list[SessionOut])
 def my_sessions(
-    db: Session = Depends(get_session),
-    user_id: str = Depends(get_user_id),
+    db: DbSession,
+    user_id: UserId,
 ):
     return db.query(TrainingSessionDB).filter(
         TrainingSessionDB.trainee_id == user_id,
@@ -269,7 +269,7 @@ def my_sessions(
 
 
 @router.get("/instructor/sessions", response_model=list[SessionOut], dependencies=[Depends(require_instructor)])
-def all_sessions(db: Session = Depends(get_session)):
+def all_sessions(db: DbSession):
     return db.query(TrainingSessionDB).order_by(
         TrainingSessionDB.started_at.desc()
     ).limit(100).all()

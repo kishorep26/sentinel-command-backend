@@ -1,9 +1,6 @@
 from datetime import datetime
-from typing import Optional
-from pydantic import BaseModel
 
-
-from pydantic import field_validator
+from pydantic import BaseModel, field_validator
 
 
 class IncidentLoc(BaseModel):
@@ -29,7 +26,7 @@ class IncidentIn(BaseModel):
     type: str
     location: IncidentLoc
     description: str
-    status: Optional[str] = "active"
+    status: str | None = "active"
 
 
 class IncidentOut(BaseModel):
@@ -49,19 +46,19 @@ class AgentOut(BaseModel):
     type: str
     icon: str
     status: str
-    current_incident: Optional[str] = None
-    decision: Optional[str] = None
+    current_incident: str | None = None
+    decision: str | None = None
     response_time: float
     efficiency: float
     total_responses: int
     successful_responses: int
-    updated_at: Optional[datetime] = None
+    updated_at: datetime | None = None
     lat: float
     lon: float
     fuel: float
     stress: float
     role: str
-    status_message: Optional[str] = None
+    status_message: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -79,8 +76,8 @@ class StatsOut(BaseModel):
 
 class IncidentHistoryOut(BaseModel):
     id: int
-    incident_id: Optional[int] = None
-    agent_id: Optional[int] = None
+    incident_id: int | None = None
+    agent_id: int | None = None
     event_type: str
     description: str
     timestamp: datetime
