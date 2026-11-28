@@ -35,7 +35,7 @@ A robust FastAPI-based backend service for the Sentinel Command security monitor
 7. Lint and test: `ruff check app tests migrations api && pytest`
 
 ## Deployment
-- Vercel: serverless Python 3.14 function (`api/index.py`, `vercel.json`); the simulation advances on each request instead of in a background loop.
+- Vercel: serverless Python 3.14 function (`index.py` exposing the FastAPI `app`; `vercel.json` only trims the bundle); the simulation advances on each request instead of in a background loop.
 - Render: long-running Uvicorn service (`render.yaml`) with the background simulation loop and live WebSocket updates at `/ws/updates`.
 
 The Python version for both is read from `.python-version`.
