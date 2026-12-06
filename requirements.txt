@@ -9,5 +9,4 @@ psycopg[binary]==3.3.9
 groq==1.7.0
 httpx==0.29.0
 loguru==0.8.0
-slowapi==0.1.10
 PyJWT[crypto]==2.15.1

@@ -9,6 +9,9 @@ os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 os.environ.setdefault("GROQ_API_KEY", "test-key")
 os.environ.setdefault("API_KEY", "test-api-key")
 os.environ.setdefault("CORS_ORIGINS", '["http://localhost:3000"]')
+os.environ.setdefault(
+    "RATE_LIMIT_ENABLED", "false"
+)  # enabled explicitly in test_abuse_protection.py
 
 # Build one shared in-memory engine with StaticPool so all connections share the same DB
 _TEST_ENGINE = create_engine(

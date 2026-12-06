@@ -5,8 +5,9 @@ from loguru import logger
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.clerk_auth import verify_clerk_token
 from app.core.database import DbSession
-from app.core.security import verify_api_key
+from app.core.security import reset_limit
 from app.models.models import AgentDB, IncidentDB, IncidentHistoryDB, StatsDB
 
 router = APIRouter(tags=["admin"])
@@ -32,7 +33,7 @@ def health(db: DbSession):
     }
 
 
-@router.post("/reset", dependencies=[Depends(verify_api_key)])
+@router.post("/reset", dependencies=[Depends(verify_clerk_token), Depends(reset_limit)])
 def reset_system(db: DbSession):
     try:
         db.query(IncidentHistoryDB).delete()
@@ -52,18 +53,20 @@ def reset_system(db: DbSession):
             ("Ambulance 2", "medical", "🚑", 0.0, -0.02),
         ]
         for name, atype, icon, dlat, dlon in seed_data:
-            db.add(AgentDB(
-                name=name,
-                type=atype,
-                icon=icon,
-                status="available",
-                lat=center_lat + dlat,
-                lon=center_lon + dlon,
-                fuel=100.0,
-                stress=0.0,
-                role="standard",
-                status_message="Patrolling Sector",
-            ))
+            db.add(
+                AgentDB(
+                    name=name,
+                    type=atype,
+                    icon=icon,
+                    status="available",
+                    lat=center_lat + dlat,
+                    lon=center_lon + dlon,
+                    fuel=100.0,
+                    stress=0.0,
+                    role="standard",
+                    status_message="Patrolling Sector",
+                )
+            )
 
         db.commit()
         return {"status": "reset_complete", "message": "System reset to factory state"}

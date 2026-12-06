@@ -1,8 +1,9 @@
 from datetime import datetime
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
 from app.core.database import DbSession
+from app.core.security import mutate_limit
 from app.models.models import AgentDB, IncidentDB, IncidentHistoryDB
 from app.schemas.schemas import AgentOut
 from app.services.dispatch import INCIDENT_TYPE_MAP, haversine
@@ -37,31 +38,44 @@ def _to_out(agent: AgentDB) -> AgentOut:
 @router.get("/agents", response_model=list[AgentOut])
 def get_agents(db: DbSession):
     from app.core.runtime import run_request_tick
+
     run_request_tick()
     return [_to_out(a) for a in db.query(AgentDB).all()]
 
 
-@router.post("/assign-agent")
+@router.post("/assign-agent", dependencies=[Depends(mutate_limit)])
 def assign_agent(incident_id: int, db: DbSession):
     incident = db.query(IncidentDB).filter(IncidentDB.id == incident_id).first()
     if not incident:
         from fastapi import HTTPException
+
         raise HTTPException(status_code=404, detail="Incident not found")
 
     if incident.assigned_agent_id:
-        return {"message": "Agent already assigned", "agent_id": incident.assigned_agent_id}
+        return {
+            "message": "Agent already assigned",
+            "agent_id": incident.assigned_agent_id,
+        }
 
     preferred_type = INCIDENT_TYPE_MAP.get(incident.type.lower(), "police")
-    available = db.query(AgentDB).filter(
-        AgentDB.status == "available",
-        AgentDB.type == preferred_type,
-    ).all() or db.query(AgentDB).filter(AgentDB.status == "available").all()
+    available = (
+        db.query(AgentDB)
+        .filter(
+            AgentDB.status == "available",
+            AgentDB.type == preferred_type,
+        )
+        .all()
+        or db.query(AgentDB).filter(AgentDB.status == "available").all()
+    )
 
     if not available:
         from fastapi import HTTPException
+
         raise HTTPException(status_code=404, detail="No available agents")
 
-    nearest = min(available, key=lambda a: haversine(incident.lat, incident.lon, a.lat, a.lon))
+    nearest = min(
+        available, key=lambda a: haversine(incident.lat, incident.lon, a.lat, a.lon)
+    )
     dist = haversine(incident.lat, incident.lon, nearest.lat, nearest.lon)
 
     incident.assigned_agent_id = nearest.id
@@ -72,12 +86,14 @@ def assign_agent(incident_id: int, db: DbSession):
     nearest.total_responses += 1
     nearest.updated_at = datetime.now()
 
-    db.add(IncidentHistoryDB(
-        incident_id=incident.id,
-        agent_id=nearest.id,
-        event_type="agent_assigned",
-        description=f"Agent {nearest.name} manually assigned ({dist:.2f}km)",
-    ))
+    db.add(
+        IncidentHistoryDB(
+            incident_id=incident.id,
+            agent_id=nearest.id,
+            event_type="agent_assigned",
+            description=f"Agent {nearest.name} manually assigned ({dist:.2f}km)",
+        )
+    )
     db.commit()
     return {"status": "assigned", "agent": _to_out(nearest)}
 

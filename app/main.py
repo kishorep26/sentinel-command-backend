@@ -4,8 +4,6 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
-from slowapi import _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
@@ -13,7 +11,6 @@ from app.core.database import SessionLocal, engine
 from app.core.logging_setup import setup_logging
 from app.core.middleware import RequestTracingMiddleware
 from app.core.runtime import IS_SERVERLESS
-from app.core.security import limiter
 from app.models.models import create_tables
 from app.routers import admin, agents, analytics, geocoding, incidents, training
 from app.routers.training import seed_scenarios
@@ -41,7 +38,9 @@ def _bootstrap_db() -> bool:
 
 
 async def _simulation_loop() -> None:
-    logger.info("Simulation loop started (interval={s}s)", s=settings.simulation_tick_seconds)
+    logger.info(
+        "Simulation loop started (interval={s}s)", s=settings.simulation_tick_seconds
+    )
     while True:
         await asyncio.sleep(settings.simulation_tick_seconds)
         try:
@@ -53,7 +52,6 @@ async def _simulation_loop() -> None:
                 db.close()
         except SQLAlchemyError:
             logger.exception("Simulation tick failed")
-
 
 
 @asynccontextmanager
@@ -75,9 +73,6 @@ def create_app() -> FastAPI:
         version="2.0.0",
         lifespan=lifespan,
     )
-
-    app.state.limiter = limiter
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
     app.add_middleware(RequestTracingMiddleware)
     app.add_middleware(
