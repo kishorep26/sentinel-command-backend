@@ -30,7 +30,7 @@ def keyword_classify(description: str) -> list[dict]:
 
 def ai_classify_multi(description: str) -> list[dict]:
     """
-    Classify an incident using Groq Llama 3.1.
+    Classify an incident with a Groq-hosted model (settings.groq_model).
     Returns a LIST of incidents — one per identified emergency type.
     Falls back to keyword logic if AI unavailable.
     """
@@ -41,7 +41,7 @@ def ai_classify_multi(description: str) -> list[dict]:
     try:
         client = Groq(api_key=settings.groq_api_key)
         completion = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
+            model=settings.groq_model,
             messages=[
                 {
                     "role": "system",
@@ -49,25 +49,28 @@ def ai_classify_multi(description: str) -> list[dict]:
                         "You are an AI Emergency Dispatcher. Analyze the situation report and identify "
                         "ALL distinct emergency types present. A complex incident may require multiple "
                         "response units.\n\n"
-                        "Return ONLY a JSON array where each element has:\n"
+                        "Return ONLY a JSON object {\"incidents\": [...]} where each element has:\n"
                         "  'type': one of 'fire', 'medical', 'police', 'accident'\n"
                         "  'severity': integer 1-10\n"
                         "  'description': concise summary specific to this emergency type\n\n"
                         "Example for a complex incident:\n"
-                        '[{"type":"fire","severity":9,"description":"Chemical factory fire with structural collapse"},'
+                        '{"incidents":[{"type":"fire","severity":9,"description":"Chemical factory fire with structural collapse"},'
                         '{"type":"medical","severity":8,"description":"Multiple casualties - toxic gas exposure"},'
-                        '{"type":"police","severity":6,"description":"Opportunistic theft at scene"}]\n\n'
-                        "No markdown. Return ONLY the JSON array."
+                        '{"type":"police","severity":6,"description":"Opportunistic theft at scene"}]}\n\n'
+                        "No markdown. Return ONLY the JSON object."
                     ),
                 },
                 {"role": "user", "content": description},
             ],
             temperature=0,
-            max_tokens=300,
+            max_tokens=1024,
+            response_format={"type": "json_object"},
+            reasoning_effort="low",
         )
         content = completion.choices[0].message.content.strip()
         content = content.replace("```json", "").replace("```", "").strip()
-        incidents = json.loads(content)
+        parsed = json.loads(content)
+        incidents = parsed.get("incidents", []) if isinstance(parsed, dict) else parsed
 
         # Validate structure
         result = []

@@ -8,6 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     database_url: str
     groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-20b"  # Groq retires models; keep this configurable
     api_key: str = "sentinel-dev-key"
     cors_origins: Any = "http://localhost:3000"
     simulation_tick_seconds: int = 30
