@@ -23,7 +23,7 @@ jobs:
         run: pip install -r requirements-dev.txt
 
       - name: Lint with ruff
-        run: ruff check app/ tests/ migrations/ api/
+        run: ruff check app/ tests/ migrations/ index.py
 
       - name: Audit dependencies
         run: pip-audit -r requirements.txt
