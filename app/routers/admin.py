@@ -2,7 +2,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from loguru import logger
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.clerk_auth import verify_clerk_token
@@ -45,6 +45,9 @@ def reset_system(db: DbSession):
         db.query(IncidentHistoryDB).delete()
         db.query(DispatchDB).delete()
         db.query(IncidentDB).delete()
+        # The simulation tick locks every unit in id order. A bare DELETE takes them in
+        # whatever order they lie on disk, and the two could each hold what the other needs.
+        db.execute(select(AgentDB.id).order_by(AgentDB.id).with_for_update())
         db.query(AgentDB).delete()
         db.query(StatsDB).delete()
 
