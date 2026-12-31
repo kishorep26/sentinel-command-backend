@@ -43,7 +43,7 @@ jobs:
         run: ruff check app/ tests/ migrations/ loadtest/ index.py
 
       - name: Audit dependencies
-        run: pip-audit -r requirements.txt
+        run: pip-audit -r requirements-full.txt
 
       - name: Migrations build the schema the models describe
         env:
@@ -84,3 +84,133 @@ jobs:
             --api-key "$API_KEY" --reports 600 --concurrency 32 || status=$?
           cat api.log
           exit "$status"
+
+  # The event pipeline against a real broker: the relay and the projector are killed about
+  # once a second while requests arrive. The job fails if an event is lost, if the projection
+  # differs from the tables the requests wrote, or if it cannot be rebuilt from the topic.
+  pipeline:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sentinel_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      kafka:
+        image: apache/kafka-native:4.4.0
+        ports:
+          - 9092:9092
+
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/sentinel_test
+      KAFKA_BOOTSTRAP_SERVERS: localhost:9092
+      EVENTS_ENABLED: "true"
+      API_KEY: "race-key"
+      GROQ_API_KEY: ""
+      RATE_LIMIT_ENABLED: "false"
+      INCIDENTS_PER_HOUR_CAP: "100000000"
+      SIMULATION_TICK_SECONDS: "1"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version-file: ".python-version"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Start the API (two workers, events on)
+        run: |
+          alembic upgrade head
+          uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 2 --log-level warning > api.log 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -sf http://127.0.0.1:8000/health > /dev/null && break
+            sleep 0.5
+          done
+
+      - name: Kill the relay and the projector under load
+        run: >-
+          python -m loadtest.pipeline --base http://127.0.0.1:8000 --db "$DATABASE_URL"
+          --bootstrap "$KAFKA_BOOTSTRAP_SERVERS" --api-key "$API_KEY"
+          --reports 600 --concurrency 32 --kill-every 1 --poison 8
+
+      - name: A WebSocket client sees each report within the timeout
+        run: >-
+          python -m loadtest.pipeline --base http://127.0.0.1:8000 --db "$DATABASE_URL"
+          --bootstrap "$KAFKA_BOOTSTRAP_SERVERS" --api-key "$API_KEY" --live 20
+
+      - name: API log
+        if: always()
+        run: cat api.log
+
+  serverless:
+    # The hosted demo installs requirements.txt and nothing else. This fails if the app
+    # ever needs Kafka or the OpenTelemetry SDK just to start and take a report.
+    runs-on: ubuntu-latest
+    env:
+      VERCEL: "1"
+      DATABASE_URL: sqlite:///serverless-check.db
+      API_KEY: "check-key"
+      GROQ_API_KEY: ""
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version-file: ".python-version"
+          cache: pip
+
+      - name: Install only what the serverless demo installs
+        run: pip install -r requirements.txt
+
+      - name: The Vercel entry point starts and takes a report
+        run: |
+          python - <<'PY'
+          import sys
+
+          from fastapi.testclient import TestClient
+
+          import index
+
+          with TestClient(index.app) as client:
+              assert client.get("/health").status_code == 200
+              report = client.post(
+                  "/incidents",
+                  headers={"x-api-key": "check-key"},
+                  json={"type": "fire", "description": "check", "location": {"lat": 33.42, "lon": -111.93}},
+              )
+              assert report.status_code == 200, report.text
+              assert client.get("/metrics").status_code == 404
+          heavy = ("confluent_kafka", "opentelemetry.sdk", "opentelemetry.exporter")
+          loaded = [name for name in sys.modules if name.startswith(heavy)]
+          assert not loaded, loaded
+          PY
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The compose file is valid and the image builds
+        run: |
+          docker compose --profile observability config --quiet
+          docker build -t sentinel-command-backend .
+      - name: Tracing turns on inside the image
+        # The SQLAlchemy instrumentation needs greenlet, which nothing else pulls in.
+        run: >-
+          docker run --rm -e DATABASE_URL=sqlite://
+          -e OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 sentinel-command-backend
+          python -c "from app.core import telemetry; from app.core.database import engine;
+          assert telemetry.setup('image-check', engine=engine)"
