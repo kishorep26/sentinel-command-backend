@@ -116,8 +116,13 @@ async def _chaos(workers: Workers, rng: random.Random, every: float, done: async
         workers.start(name)
 
 
-def _wait_for_projectors(bootstrap: str, count: int, timeout: float = 60.0) -> float:
-    """Wait until every projector has joined the consumer group. Returns how long it took."""
+def _wait_for_projectors(bootstrap: str, names: set[str], timeout: float = 60.0) -> float:
+    """Wait until the consumer group is exactly this run's projectors. Returns how long it took.
+
+    Counting members is not enough. A projector that was stopped just before the run (the
+    one `docker compose` started, say) stays in the group until its session times out, and
+    keeps its partitions until then: the group looks ready while nothing is being applied.
+    """
     from confluent_kafka import ConsumerGroupState, KafkaException
     from confluent_kafka.admin import AdminClient
 
@@ -128,7 +133,8 @@ def _wait_for_projectors(bootstrap: str, count: int, timeout: float = 60.0) -> f
     while time.perf_counter() - started < timeout:
         try:
             group = admin.describe_consumer_groups([GROUP], request_timeout=5)[GROUP].result()
-            if group.state == ConsumerGroupState.STABLE and len(group.members) >= count:
+            members = {member.group_instance_id for member in group.members}
+            if group.state == ConsumerGroupState.STABLE and members == names:
                 return time.perf_counter() - started
         except KafkaException:
             pass
@@ -453,7 +459,9 @@ def main() -> int:
     for name in workers.names:
         workers.start(name)
     try:
-        _wait_for_projectors(args.bootstrap, args.projectors)
+        _wait_for_projectors(
+            args.bootstrap, {name for name in workers.names if name.startswith("projector-")}
+        )
         _wait_for_relay(args.db)
         _refuse_a_reused_topic(args, epoch)
         if args.live:
