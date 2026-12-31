@@ -1,0 +1,141 @@
+# The whole system on one machine: PostgreSQL, Kafka, the API (two workers), the relay and
+# the projector.
+#
+#   docker compose up --build        # API on http://localhost:8000
+#
+# With metrics, dashboards and traces (Prometheus :9090, Grafana :3001, Jaeger :16686):
+#
+#   OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318 docker compose --profile observability up --build
+#
+# For tools run from the host (the load tests), Kafka also listens on 127.0.0.1:9092 and
+# PostgreSQL on 127.0.0.1:5433.
+
+x-app: &app
+  image: sentinel-command-backend:local
+  build: .
+  environment: &app-env
+    DATABASE_URL: postgresql+psycopg://sentinel:sentinel@postgres:5432/sentinel
+    API_KEY: ${API_KEY:-sentinel-dev-key}
+    GROQ_API_KEY: ${GROQ_API_KEY:-}
+    CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+    EVENTS_ENABLED: "true"
+    KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+    OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    kafka:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: sentinel
+      POSTGRES_PASSWORD: sentinel
+      POSTGRES_DB: sentinel
+    volumes:
+      - pgdata:/var/lib/postgresql
+    ports:
+      # 5433 on the host, so it does not collide with a PostgreSQL already running there.
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sentinel -d sentinel"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  kafka:
+    # A single KRaft node. kafka-native is the GraalVM build: it starts in about a second
+    # and needs a fraction of the memory, which suits a laptop and CI. For anything else
+    # use apache/kafka:4.4.0, which takes the same settings.
+    image: apache/kafka-native:4.4.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:19092,HOST://:9092,CONTROLLER://:9093
+      # 127.0.0.1, not localhost: a client that resolves localhost to ::1 first would
+      # try a port that is only published on IPv4.
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,HOST://127.0.0.1:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    ports:
+      - "127.0.0.1:9092:9092"
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z localhost 19092"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    image: sentinel-command-backend:local
+    build: .
+    command: alembic upgrade head
+    environment:
+      DATABASE_URL: postgresql+psycopg://sentinel:sentinel@postgres:5432/sentinel
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    # Two workers share one metrics directory, so either can answer a scrape for both.
+    command: >-
+      sh -c "rm -rf /tmp/metrics && mkdir -p /tmp/metrics &&
+      exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"
+    environment:
+      <<: *app-env
+      PROMETHEUS_MULTIPROC_DIR: /tmp/metrics
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  relay:
+    <<: *app
+    command: python -m app.events.relay
+
+  projector:
+    <<: *app
+    command: python -m app.events.consumer
+
+  prometheus:
+    profiles: [observability]
+    image: prom/prometheus:v3.17.0
+    volumes:
+      - ./ops/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./ops/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    profiles: [observability]
+    image: grafana/grafana:13.4.1
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./ops/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3001:3000"
+
+  jaeger:
+    profiles: [observability]
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:16686:16686"
+
+volumes:
+  pgdata:
