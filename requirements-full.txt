@@ -1,0 +1,8 @@
+# Everything a long-running deployment uses: the API, the event pipeline's own processes
+# (relay, projector, live feed) and tracing. The serverless demo installs requirements.txt only.
+-r requirements.txt
+confluent-kafka==2.16.2
+opentelemetry-sdk==1.46.2
+opentelemetry-exporter-otlp-proto-http==1.46.2
+opentelemetry-instrumentation-fastapi==0.67b2
+opentelemetry-instrumentation-sqlalchemy==0.67b2

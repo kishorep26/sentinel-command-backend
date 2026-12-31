@@ -7,6 +7,7 @@ run these: it takes one writer at a time, so nothing ever interleaves.
 
 import os
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 
@@ -14,7 +15,18 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.models.models import AgentDB, Base, IncidentDB, IncidentHistoryDB
+from app.core.config import settings
+from app.events import outbox, projector, relay
+from app.models.models import (
+    AgentDB,
+    Base,
+    DispatchDB,
+    EventEpochDB,
+    IncidentDB,
+    IncidentHistoryDB,
+    OutboxDB,
+)
+from app.routers.admin import reset_system
 from app.services import dispatch as dispatch_service
 from app.services import quota, simulation
 from loadtest.race import check
@@ -159,3 +171,151 @@ def test_workers_starting_together_create_and_seed_once(pg, monkeypatch):
     assert together(pg, [lambda db: main._bootstrap_db()] * 8) == [True] * 8
     with pg() as db:
         assert db.query(AgentDB).count() == 6
+
+
+# ── The event pipeline under the same races ───────────────────────────────────
+
+
+@pytest.fixture
+def events_on(pg, monkeypatch):
+    monkeypatch.setattr(settings, "events_enabled", True)
+    with pg() as db:
+        outbox.seed_epoch(db)
+        db.commit()
+
+
+class Broker:
+    """Remembers what it was given. Shared by several relays, as a topic would be."""
+
+    def __init__(self) -> None:
+        self.events: list[projector.Event] = []
+        self._lock = threading.Lock()
+
+    def publish(self, events: list[projector.Event]) -> None:
+        with self._lock:
+            self.events.extend(events)
+
+
+def _publish_and_project(pg, relays: int = 3) -> Broker:
+    """Drain the outbox with several relays at once, then apply what they published."""
+    broker = Broker()
+
+    def drain(db: Session) -> int:
+        total = 0
+        while published := relay.drain_once(db, broker, batch=7):
+            total += published
+        return total
+
+    together(pg, [drain] * relays)
+    with pg() as db:
+        for event in broker.events:
+            projector.apply(db, event)
+        db.commit()
+    return broker
+
+
+NOTHING_WRONG = {"missing": [], "unknown": [], "type": [], "dispatch": [], "resolved": []}
+
+
+def _storm(pg, wave: int) -> list[int]:
+    """Reports, then resolves (each twice) racing with ticks and more reports."""
+    kinds = ("fire", "medical", "police")
+
+    def report(n: int) -> Callable[[Session], int]:
+        return lambda db: dispatch_service.open_incident(
+            db, kinds[n % 3], f"report {n}", 40.78 + n * 0.001, -73.97
+        ).id
+
+    opened = together(pg, [report(wave * 100 + n) for n in range(THREADS)])
+    jobs: list[Callable[[Session], object]] = [
+        (lambda db, i=i: dispatch_service.resolve_incident(db, i))
+        for i in opened[: THREADS // 2]
+        for _ in "ab"
+    ]
+    jobs += [simulation.tick for _ in range(3)]
+    jobs += [report(wave * 100 + 50 + n) for n in range(THREADS // 2)]
+    together(pg, jobs)
+    return opened
+
+
+def test_every_committed_change_has_its_event_and_each_is_published_once(pg, events_on):
+    _seed_units(pg)
+    for wave in range(3):
+        _storm(pg, wave)
+
+    broker = _publish_and_project(pg)
+
+    with pg() as db:
+        written = db.query(OutboxDB).count()
+        assert written == len(broker.events) == len({e.id for e in broker.events})
+        assert db.query(OutboxDB).filter(OutboxDB.published_at.is_(None)).count() == 0
+        by_type = {
+            kind: sum(1 for e in broker.events if e.type == kind)
+            for kind in (outbox.INCIDENT_REPORTED, outbox.UNIT_DISPATCHED, outbox.INCIDENT_RESOLVED)
+        }
+        assert by_type == {
+            outbox.INCIDENT_REPORTED: db.query(IncidentDB).count(),
+            outbox.UNIT_DISPATCHED: db.query(DispatchDB).count(),
+            outbox.INCIDENT_RESOLVED: db.query(IncidentDB).filter_by(status="resolved").count(),
+        }
+        assert projector.differences(db) == NOTHING_WRONG
+    assert check(URL)["double_dispatch"] == 0
+
+
+def test_a_reset_in_the_middle_of_a_storm_leaves_the_projection_equal_to_the_tables(
+    pg, events_on
+):
+    """Writers and a reset at the same instant: every incident that survives the reset has
+    events of the new epoch, every incident that was wiped has events of the old one."""
+    _seed_units(pg)
+    kinds = ("fire", "medical", "police")
+
+    def report(n: int) -> Callable[[Session], object]:
+        return lambda db: dispatch_service.open_incident(
+            db, kinds[n % 3], f"report {n}", 40.78 + n * 0.001, -73.97
+        ).id
+
+    for round_ in range(4):
+        opened = _storm(pg, round_)
+        jobs: list[Callable[[Session], object]] = [report(900 + n) for n in range(THREADS - 6)]
+        jobs += [
+            (lambda db, i=i: dispatch_service.resolve_incident(db, i)) for i in opened[-4:]
+        ]
+        jobs += [reset_system, simulation.tick]
+        together(pg, jobs)
+
+        _publish_and_project(pg)
+        with pg() as db:
+            assert db.get(EventEpochDB, 1).epoch == round_ + 2
+            assert projector.differences(db) == NOTHING_WRONG, f"round {round_}"
+
+
+def test_the_relay_is_woken_by_the_commit_and_does_not_wait_for_its_timer(
+    pg, events_on, monkeypatch
+):
+    _seed_units(pg)
+    monkeypatch.setattr(relay, "IDLE_WAIT_S", 30.0)  # only a NOTIFY can wake it in time
+    broker, stop = Broker(), threading.Event()
+    with pg() as db:
+        url = db.get_bind().url
+    runner = threading.Thread(target=relay.run, args=(stop, broker, pg, url), daemon=True)
+    runner.start()
+    try:
+        time.sleep(0.5)  # the relay has drained nothing, connected its listener, and sleeps
+        waits = []
+        for n in range(5):
+            with pg() as db:
+                dispatch_service.open_incident(db, "fire", f"report {n}", 40.78, -73.97)
+            committed = time.perf_counter()
+            while len(broker.events) < 2 * (n + 1):
+                assert time.perf_counter() - committed < 5, "the relay slept through a commit"
+                time.sleep(0.001)
+            waits.append(time.perf_counter() - committed)
+        assert max(waits) < 1.0
+    finally:
+        stop.set()
+        with pg() as db:  # one more commit wakes it so the thread can see `stop`
+            outbox.join_epoch(db)
+            db.commit()
+        runner.join(timeout=10)
+    assert not runner.is_alive()

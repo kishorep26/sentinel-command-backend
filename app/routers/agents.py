@@ -4,6 +4,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core import runtime
 from app.core.database import DbSession
 from app.core.security import mutate_limit
+from app.events import outbox
 from app.models.models import AgentDB, IncidentDB
 from app.schemas.schemas import AgentOut
 from app.services import dispatch as dispatch_service
@@ -45,6 +46,7 @@ def get_agents(db: DbSession):
 
 @router.post("/assign-agent", dependencies=[Depends(mutate_limit)])
 def assign_agent(incident_id: int, db: DbSession):
+    outbox.join_epoch(db)
     # The incident row is locked first, so two manual assignments of the same incident, or an
     # assignment and a resolve, take turns instead of each acting on what it read earlier.
     incident = (

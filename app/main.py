@@ -8,11 +8,13 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.core import metrics, telemetry
 from app.core.config import settings
 from app.core.database import SessionLocal, engine
 from app.core.logging_setup import setup_logging
 from app.core.middleware import RequestTracingMiddleware
 from app.core.runtime import IS_SERVERLESS
+from app.events import live, outbox
 from app.models.models import create_tables
 from app.routers import admin, agents, analytics, geocoding, incidents, training
 from app.routers.training import seed_scenarios
@@ -39,6 +41,7 @@ def _bootstrap_db() -> bool:
             if freed:
                 logger.warning("Unassigned {n} incidents whose unit was dispatched twice", n=freed)
             with Session(bind=conn) as db:  # joins the transaction above; commits when it does
+                outbox.seed_epoch(db)
                 dispatch_service.seed_agents(db)
                 dispatch_service.seed_stats(db)
                 seed_scenarios(db)
@@ -78,16 +81,49 @@ async def _simulation_loop() -> None:
             logger.exception("Simulation tick failed")
 
 
+def _snapshot_for_clients() -> dict | None:
+    if not ws_manager.has_clients:
+        return None
+    with SessionLocal() as db:
+        return ws_manager.snapshot(db)
+
+
+async def _push_on_events(wake: asyncio.Event) -> None:
+    """Push the new state as soon as the live feed hears an event, instead of at the next
+    tick. An event is published only after its change is committed, so the snapshot has it."""
+    while True:
+        await wake.wait()
+        wake.clear()
+        try:
+            state = await asyncio.to_thread(_snapshot_for_clients)
+            if state is not None:
+                await ws_manager.broadcast(state)
+        except SQLAlchemyError:
+            logger.exception("Live push failed")
+        await asyncio.sleep(live.PUSH_GAP_S)  # events that arrive meanwhile share one push
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
     app.state.db_ready = _bootstrap_db()
+    feed: live.LiveFeed | None = None
+    # The event loop keeps only weak references to tasks; these must live as long as the app.
+    app.state.background = []
     if IS_SERVERLESS:
         logger.info("Running in serverless mode — background loop disabled")
     else:
-        asyncio.create_task(_simulation_loop())
+        metrics.watch_pool(engine)
+        app.state.background.append(asyncio.create_task(_simulation_loop()))
+        if settings.events_enabled and settings.kafka_bootstrap_servers:
+            wake = asyncio.Event()
+            feed = live.LiveFeed(settings.kafka_topic)
+            feed.start(asyncio.get_running_loop(), wake)
+            app.state.background.append(asyncio.create_task(_push_on_events(wake)))
     logger.info("Sentinel Command API ready (serverless={s})", s=IS_SERVERLESS)
     yield
+    if feed is not None:
+        feed.stop()
     logger.info("Sentinel Command API shutting down")
 
 
@@ -98,6 +134,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    if telemetry.setup("sentinel-api", engine=engine):
+        telemetry.instrument_app(app)
     app.add_middleware(RequestTracingMiddleware)
     app.add_middleware(
         CORSMiddleware,

@@ -2,6 +2,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -145,6 +146,70 @@ class SimClockDB(Base):
 
     id = Column(Integer, primary_key=True)
     last_tick_at = Column(DateTime, nullable=False)
+
+
+# ── Event pipeline ─────────────────────────────────────────────────────────────
+
+
+class EventEpochDB(Base):
+    """Which generation of data the tables hold. `POST /reset` wipes them and adds one.
+
+    Every event carries the epoch it was written in, so an event that is still on its way
+    when the data it describes is wiped can be told apart from the data that replaced it.
+    """
+
+    __tablename__ = "event_epoch"
+
+    id = Column(Integer, primary_key=True)
+    epoch = Column(Integer, nullable=False, default=1)
+
+
+class OutboxDB(Base):
+    """Events waiting to be published. A row is written in the same transaction as the change
+    it describes, so an event exists if and only if the change was committed."""
+
+    __tablename__ = "outbox"
+
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
+    epoch = Column(Integer, nullable=False)
+    key = Column(String, nullable=False)  # the incident id: one incident, one partition
+    type = Column(String, nullable=False)
+    payload = Column(JSON, nullable=False)
+    traceparent = Column(String, nullable=True)  # the request's trace, when tracing is on
+    created_at = Column(DateTime, nullable=False)  # UTC
+    published_at = Column(DateTime, nullable=True)  # UTC; NULL until the broker has it
+
+    __table_args__ = (
+        Index(
+            "ix_outbox_unpublished",
+            "id",
+            postgresql_where=text("published_at IS NULL"),
+            sqlite_where=text("published_at IS NULL"),
+        ),
+    )
+
+
+class IncidentFactDB(Base):
+    """What the event stream says happened to each incident, built by the projector.
+
+    Each event type fills its own columns and can be applied any number of times, in any
+    order, with the same result. Times are UTC. Rows of an older epoch are leftovers of
+    data that has been reset; readers look at the current epoch only.
+    """
+
+    __tablename__ = "incident_facts"
+
+    epoch = Column(Integer, primary_key=True)
+    incident_id = Column(Integer, primary_key=True)
+    type = Column(String, nullable=True)
+    reported_at = Column(DateTime, nullable=True)
+    unit_id = Column(Integer, nullable=True)
+    distance_km = Column(Float, nullable=True)
+    reason = Column(String, nullable=True)
+    dispatched_at = Column(DateTime, nullable=True)
+    resolved_at = Column(DateTime, nullable=True)
+    resolved_how = Column(String, nullable=True)  # resolved | stale
+    projected_at = Column(DateTime, nullable=True)  # when the first event for it was applied
 
 
 # ── Training Platform ──────────────────────────────────────────────────────────

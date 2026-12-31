@@ -29,6 +29,8 @@ from loguru import logger
 from sqlalchemy import case, select, update
 from sqlalchemy.orm import Session
 
+from app.core import metrics, telemetry
+from app.events import outbox
 from app.models.models import (
     AgentDB,
     DispatchDB,
@@ -151,6 +153,17 @@ def dispatch(db: Session, incident: IncidentDB, *, manual: bool = False) -> Cand
     none can be claimed. A manual assignment may fall back to a unit of another type and
     returns None when every unit is taken.
     """
+    with telemetry.span(
+        "dispatch", incident_id=incident.id, incident_type=incident.type, manual=manual
+    ) as span:
+        chosen = _dispatch(db, incident, manual)
+        if span is not None and chosen is not None:
+            span.set_attribute("unit_id", chosen.unit_id)
+            span.set_attribute("distance_km", round(chosen.distance_km, 3))
+        return chosen
+
+
+def _dispatch(db: Session, incident: IncidentDB, manual: bool) -> Candidate | None:
     unit_type = INCIDENT_TYPE_MAP.get(incident.type.lower(), "police")
     urgency = "HIGH" if incident.type in ("fire", "crime") else "MED"
     free = select(AgentDB).where(AgentDB.status == "available").execution_options(
@@ -173,6 +186,7 @@ def dispatch(db: Session, incident: IncidentDB, *, manual: bool = False) -> Cand
             if _claim(db, incident, choice, decision):
                 chosen = choice
                 break
+            metrics.CLAIMS_LOST.inc()
         if chosen is not None or not choices:
             break
         # Units looked free and every claim came back empty: their rows are locked right
@@ -194,6 +208,13 @@ def dispatch(db: Session, incident: IncidentDB, *, manual: bool = False) -> Cand
             distance_km=chosen.distance_km,
             reason=reason,
         )
+    )
+    metrics.DISPATCHES.labels(reason).inc()
+    outbox.emit(
+        db,
+        outbox.UNIT_DISPATCHED,
+        incident.id,
+        {"unit_id": chosen.unit_id, "distance_km": chosen.distance_km, "reason": reason},
     )
     if manual:
         event = "agent_assigned"
@@ -234,6 +255,10 @@ def open_incident(
     )
     db.add(incident)
     db.flush()
+    # Before any unit is claimed: the event joins the epoch, and that lock comes first.
+    outbox.emit(
+        db, outbox.INCIDENT_REPORTED, incident.id, {"type": incident_type, "lat": lat, "lon": lon}
+    )
     dispatch(db, incident)
     db.commit()
     db.refresh(incident)
@@ -279,6 +304,7 @@ def release_unit(
 def resolve_incident(db: Session, incident_id: int) -> IncidentDB | None:
     """Mark the incident resolved and free its unit. Safe to call twice or at the same moment:
     only the call that changes the status releases and credits the unit."""
+    outbox.join_epoch(db)
     incident = db.get(IncidentDB, incident_id)
     if incident is None:
         return None
@@ -291,6 +317,12 @@ def resolve_incident(db: Session, incident_id: int) -> IncidentDB | None:
     if won.rowcount == 1:
         unit = release_unit(
             db, incident, "Mission Complete - Returning to Patrol", completed=True
+        )
+        outbox.emit(
+            db,
+            outbox.INCIDENT_RESOLVED,
+            incident_id,
+            {"how": "resolved", "unit_id": unit.id if unit is not None else None},
         )
         if unit is not None:
             db.add(

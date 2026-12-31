@@ -1,10 +1,14 @@
 import math
 import random
+from collections import defaultdict
+from statistics import median
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from sqlalchemy import func
 
+from app.core.config import settings
 from app.core.database import DbSession
+from app.events import projector, relay
 from app.models.models import AgentDB, DispatchDB, IncidentDB, IncidentHistoryDB
 from app.schemas.schemas import IncidentHistoryOut, StatsOut
 
@@ -30,6 +34,53 @@ def get_stats(db: DbSession):
         total_agents=total_agents,
         active_agents=active_agents,
     )
+
+
+@router.get("/analytics/operations")
+def operations(db: DbSession):
+    """How incidents moved through the system, read from the projection the event stream
+    builds (`incident_facts`). The tables the requests write cannot answer this: they keep an
+    incident's current status, not when it was dispatched or resolved."""
+    if not settings.events_enabled:
+        raise HTTPException(
+            status_code=404, detail="The event pipeline is not enabled on this deployment"
+        )
+    facts = db.scalars(projector.current_facts(db)).all()
+    by_type: dict[str, list] = defaultdict(list)
+    per_hour: dict[str, dict[str, int]] = defaultdict(lambda: {"reported": 0, "resolved": 0})
+    for fact in facts:
+        by_type[fact.type or "unknown"].append(fact)
+        if fact.reported_at is not None:
+            per_hour[f"{fact.reported_at:%Y-%m-%dT%H}:00Z"]["reported"] += 1
+        if fact.resolved_at is not None:
+            per_hour[f"{fact.resolved_at:%Y-%m-%dT%H}:00Z"]["resolved"] += 1
+
+    def summary(kind: str, rows: list) -> dict:
+        resolved = [f for f in rows if f.resolved_at is not None]
+        took = [
+            (f.resolved_at - f.reported_at).total_seconds()
+            for f in resolved
+            if f.reported_at is not None
+        ]
+        distances = [f.distance_km for f in rows if f.distance_km is not None]
+        return {
+            "type": kind,
+            "reported": len(rows),
+            "dispatched": sum(1 for f in rows if f.dispatched_at is not None),
+            "resolved": len(resolved),
+            "open": len(rows) - len(resolved),
+            "mean_dispatch_km": sum(distances) / len(distances) if distances else None,
+            "median_seconds_to_resolve": median(took) if took else None,
+        }
+
+    waiting, oldest_seconds = relay.backlog(db)
+    return {
+        "by_type": [summary(kind, rows) for kind, rows in sorted(by_type.items())],
+        "per_hour": [{"hour": hour, **counts} for hour, counts in sorted(per_hour.items())],
+        # How far behind the projection may be: events committed but not yet published.
+        "events_waiting": waiting,
+        "oldest_waiting_seconds": round(oldest_seconds, 3),
+    }
 
 
 @router.get("/incident-history", response_model=list[IncidentHistoryOut])

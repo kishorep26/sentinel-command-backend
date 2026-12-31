@@ -1,13 +1,15 @@
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from loguru import logger
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core import metrics, runtime
 from app.core.clerk_auth import verify_clerk_token
 from app.core.database import DbSession
 from app.core.security import reset_limit
+from app.events import outbox
 from app.models.models import (
     AgentDB,
     DispatchDB,
@@ -39,9 +41,20 @@ def health(db: DbSession):
     }
 
 
+@router.get("/metrics", include_in_schema=False)
+def prometheus_metrics():
+    if runtime.IS_SERVERLESS:
+        # An instance lives for a few requests and there are many of them: a scrape would
+        # see one instance's counters since its cold start, which measures nothing.
+        raise HTTPException(status_code=404, detail="Not available on a serverless deployment")
+    body, content_type = metrics.render()
+    return Response(content=body, media_type=content_type)
+
+
 @router.post("/reset", dependencies=[Depends(verify_clerk_token), Depends(reset_limit)])
 def reset_system(db: DbSession):
     try:
+        outbox.start_new_epoch(db)  # first: events already on their way belong to the old data
         db.query(IncidentHistoryDB).delete()
         db.query(DispatchDB).delete()
         db.query(IncidentDB).delete()

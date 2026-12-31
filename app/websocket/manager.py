@@ -5,6 +5,7 @@ from loguru import logger
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.core import metrics
 from app.models.models import AgentDB, DispatchDB, IncidentDB, IncidentHistoryDB
 
 
@@ -15,11 +16,13 @@ class ConnectionManager:
     async def connect(self, ws: WebSocket) -> None:
         await ws.accept()
         self._connections.append(ws)
+        metrics.WS_CLIENTS.inc()
         logger.info("WebSocket client connected ({n} total)", n=len(self._connections))
 
     def disconnect(self, ws: WebSocket) -> None:
         if ws in self._connections:
             self._connections.remove(ws)
+            metrics.WS_CLIENTS.dec()
         logger.info("WebSocket client disconnected ({n} remaining)", n=len(self._connections))
 
     async def broadcast(self, data: dict) -> None:

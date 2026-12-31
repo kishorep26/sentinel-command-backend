@@ -19,7 +19,9 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core import metrics
 from app.core.config import settings
+from app.events import outbox
 from app.models.models import AgentDB, IncidentDB, SimClockDB
 from app.services.dispatch import release_unit
 
@@ -39,16 +41,20 @@ def tick_if_due(db: Session, interval_seconds: float, now: datetime | None = Non
     if moved.rowcount != 1:
         if db.get(SimClockDB, _CLOCK_ID) is not None:
             db.rollback()
+            metrics.TICKS.labels("no").inc()
             return False  # someone else ticked recently
         try:  # first tick ever: create the clock; a simultaneous creator wins or loses here
             db.add(SimClockDB(id=_CLOCK_ID, last_tick_at=now))
             db.commit()
         except IntegrityError:
             db.rollback()
+            metrics.TICKS.labels("no").inc()
             return False
     else:
         db.commit()
-    tick(db)
+    with metrics.TICK_DURATION.time():
+        tick(db)
+    metrics.TICKS.labels("yes").inc()
     return True
 
 
@@ -71,6 +77,7 @@ def _auto_resolve_stale(db: Session) -> None:
     closed = 0
     for incident_id in stale_ids:
         # One incident and its unit per transaction: nothing is held while waiting for the next.
+        outbox.join_epoch(db)
         won = db.execute(
             update(IncidentDB)
             .where(IncidentDB.id == incident_id, IncidentDB.status != "resolved")
@@ -79,7 +86,13 @@ def _auto_resolve_stale(db: Session) -> None:
         )
         incident = db.get(IncidentDB, incident_id)
         if won.rowcount == 1 and incident is not None:
-            release_unit(db, incident, "Auto-resolved (stale)", completed=False)
+            unit = release_unit(db, incident, "Auto-resolved (stale)", completed=False)
+            outbox.emit(
+                db,
+                outbox.INCIDENT_RESOLVED,
+                incident_id,
+                {"how": "stale", "unit_id": unit.id if unit is not None else None},
+            )
             closed += 1
         db.commit()
     if closed:

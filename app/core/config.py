@@ -16,6 +16,16 @@ class Settings(BaseSettings):
     # seconds runs. The dashboard polls every 8 s.
     serverless_tick_seconds: float = 4.0
     auto_resolve_hours: int = 2  # stale incidents auto-resolve after this many hours
+    # Event pipeline (optional). When on, every change also writes an event to the outbox
+    # table; `python -m app.events.relay` publishes them to Kafka. Off on the serverless demo.
+    events_enabled: bool = False
+    # The relay and the projector need the broker. So does the API, to push live updates
+    # the moment something changes; without an address it pushes on the simulation tick only.
+    kafka_bootstrap_servers: str = ""
+    kafka_topic: str = "sentinel.incidents"
+    # Extra librdkafka settings for every client, as JSON: what a managed broker needs
+    # ({"security.protocol": "SASL_SSL", "sasl.mechanism": "PLAIN", ...}).
+    kafka_client_config: dict[str, str] = {}
     # Clerk — set CLERK_ISSUER to your Clerk frontend API URL, e.g.:
     # https://<your-clerk-subdomain>.clerk.accounts.dev
     clerk_issuer: str = ""
