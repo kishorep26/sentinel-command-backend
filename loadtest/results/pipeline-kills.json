@@ -1,0 +1,88 @@
+{
+  "reports": 600,
+  "resolves_sent": 400,
+  "concurrency": 32,
+  "seconds": 5.23,
+  "requests_per_second": 191.4,
+  "status_codes": {
+    "200": 1000
+  },
+  "latency": {
+    "report": {
+      "p50_ms": 139.5,
+      "p95_ms": 458.4,
+      "p99_ms": 787.1,
+      "max_ms": 961.5,
+      "mean_ms": 177.5
+    },
+    "resolve": {
+      "p50_ms": 91.9,
+      "p95_ms": 387.7,
+      "p99_ms": 548.4,
+      "max_ms": 701.0,
+      "mean_ms": 132.7
+    }
+  },
+  "broken": {
+    "double_dispatch": 0,
+    "unit_mismatch": 0,
+    "unassigned": 0,
+    "response_drift": 0,
+    "success_drift": 0,
+    "duplicate_resolve": 0,
+    "wrong_response": 0,
+    "server_errors": 0,
+    "dropped_connections": 0
+  },
+  "broken_total": 0,
+  "pipeline": {
+    "kills": {
+      "relay": 3,
+      "projector": 1
+    },
+    "events_written": 1401,
+    "events_in_topic": 1401,
+    "published_twice_or_more": 0,
+    "arrived_behind_a_later_event": 0,
+    "seconds_to_catch_up_after_load": 0.02,
+    "projection_delay": {
+      "after_event_was_written": {
+        "p50_ms": 601.0,
+        "p95_ms": 1288.8,
+        "p99_ms": 1382.5,
+        "max_ms": 1478.4,
+        "mean_ms": 606.4
+      },
+      "after_caller_was_answered": {
+        "reports": 600,
+        "already_projected": 126,
+        "p50_ms": 570.9,
+        "p95_ms": 1265.8,
+        "p99_ms": 1346.9,
+        "max_ms": 1455.6,
+        "mean_ms": 581.9
+      }
+    },
+    "lost_events": 0,
+    "still_unpublished": 0,
+    "projection_differences": {
+      "missing": [],
+      "unknown": [],
+      "type": [],
+      "dispatch": [],
+      "resolved": []
+    },
+    "rebuild_differences": {
+      "missing": [],
+      "unknown": [],
+      "type": [],
+      "dispatch": [],
+      "resolved": []
+    },
+    "poison": {
+      "sent": 12,
+      "dead_lettered": 12,
+      "dead_lettered_more_than_once": 0
+    }
+  }
+}

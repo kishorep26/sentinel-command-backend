@@ -1,0 +1,13 @@
+{
+  "live": {
+    "reports": 30,
+    "not_pushed_within_timeout": 0,
+    "report_sent_to_client_has_it": {
+      "p50_ms": 20.4,
+      "p95_ms": 111.7,
+      "p99_ms": 117.8,
+      "max_ms": 117.8,
+      "mean_ms": 28.1
+    }
+  }
+}
