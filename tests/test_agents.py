@@ -73,3 +73,21 @@ def test_simulation_busy_agent_gains_stress(db):
     db.refresh(agent)
     assert agent.stress > 10.0
     assert agent.fuel < 80.0
+
+
+def test_live_updates_socket_connects_on_a_long_running_host(client):
+    with client.websocket_connect("/ws/updates") as ws:
+        ws.send_text("ping")  # accepted and kept open; state is pushed on each tick
+
+
+def test_live_updates_socket_is_refused_on_serverless(client, monkeypatch):
+    """Vercel accepts WebSocket upgrades, but a serverless instance never pushes: a socket
+    accepted there stays silent forever, which once left the dashboard empty."""
+    import pytest
+    from starlette.websockets import WebSocketDisconnect
+
+    from app.core import runtime
+
+    monkeypatch.setattr(runtime, "IS_SERVERLESS", True)
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect("/ws/updates"):
+        pass

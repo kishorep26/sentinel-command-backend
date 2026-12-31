@@ -2,6 +2,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
+from app.core import runtime
 from app.core.database import DbSession
 from app.core.security import mutate_limit
 from app.models.models import AgentDB, IncidentDB, IncidentHistoryDB
@@ -100,6 +101,13 @@ def assign_agent(incident_id: int, db: DbSession):
 
 @router.websocket("/ws/updates")
 async def ws_updates(websocket: WebSocket):
+    if runtime.IS_SERVERLESS:
+        # A serverless instance has no background loop, so nothing would ever be pushed.
+        # Refuse the handshake (HTTP 403) instead of accepting a socket that stays silent:
+        # the client falls back to polling at once, and the platform is not left holding
+        # an idle connection open for every visitor.
+        await websocket.close(code=1008)
+        return
     await ws_manager.connect(websocket)
     try:
         while True:
