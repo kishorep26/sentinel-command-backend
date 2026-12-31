@@ -1,0 +1,38 @@
+{
+  "reports": 3000,
+  "resolves_sent": 1110,
+  "concurrency": 64,
+  "seconds": 27.7,
+  "requests_per_second": 148.4,
+  "status_codes": {
+    "200": 2976,
+    "500": 1134
+  },
+  "latency": {
+    "report": {
+      "p50_ms": 281.2,
+      "p95_ms": 1417.9,
+      "p99_ms": 2084.6,
+      "max_ms": 3591.5,
+      "mean_ms": 439.3
+    },
+    "resolve": {
+      "p50_ms": 268.7,
+      "p95_ms": 1041.3,
+      "p99_ms": 1448.6,
+      "max_ms": 2252.8,
+      "mean_ms": 363.2
+    }
+  },
+  "broken": {
+    "double_dispatch": 6,
+    "unit_mismatch": 11,
+    "unassigned": 0,
+    "response_drift": 6,
+    "success_drift": 1,
+    "duplicate_resolve": 7,
+    "wrong_response": 372,
+    "server_errors": 1134
+  },
+  "broken_total": 1537
+}
