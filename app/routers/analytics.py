@@ -2,9 +2,10 @@ import math
 import random
 
 from fastapi import APIRouter
+from sqlalchemy import func
 
 from app.core.database import DbSession
-from app.models.models import AgentDB, IncidentDB, IncidentHistoryDB, StatsDB
+from app.models.models import AgentDB, DispatchDB, IncidentDB, IncidentHistoryDB
 from app.schemas.schemas import IncidentHistoryOut, StatsOut
 
 router = APIRouter(tags=["analytics"])
@@ -19,8 +20,8 @@ def get_stats(db: DbSession):
     resolved = db.query(IncidentDB).filter(IncidentDB.status == "resolved").count()
     total_agents = db.query(AgentDB).count()
     active_agents = db.query(AgentDB).filter(AgentDB.status != "available").count()
-    stats = db.query(StatsDB).first()
-    avg_rt = stats.average_response_time if stats else 0.0
+    # Mean distance a dispatched unit had to cover, in km (the dashboard labels it so).
+    avg_rt = db.query(func.avg(DispatchDB.distance_km)).scalar() or 0.0
     return StatsOut(
         total_incidents=total,
         active_incidents=active,

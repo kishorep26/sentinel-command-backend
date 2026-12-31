@@ -8,7 +8,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.clerk_auth import verify_clerk_token
 from app.core.database import DbSession
 from app.core.security import reset_limit
-from app.models.models import AgentDB, IncidentDB, IncidentHistoryDB, StatsDB
+from app.models.models import (
+    AgentDB,
+    DispatchDB,
+    IncidentDB,
+    IncidentHistoryDB,
+    StatsDB,
+)
 
 router = APIRouter(tags=["admin"])
 
@@ -37,6 +43,7 @@ def health(db: DbSession):
 def reset_system(db: DbSession):
     try:
         db.query(IncidentHistoryDB).delete()
+        db.query(DispatchDB).delete()
         db.query(IncidentDB).delete()
         db.query(AgentDB).delete()
         db.query(StatsDB).delete()
@@ -72,4 +79,5 @@ def reset_system(db: DbSession):
         return {"status": "reset_complete", "message": "System reset to factory state"}
     except SQLAlchemyError as exc:
         db.rollback()
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.exception("Reset failed")
+        raise HTTPException(status_code=500, detail="Reset failed. Please try again.") from exc

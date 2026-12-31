@@ -8,15 +8,20 @@ IS_SERVERLESS = bool(os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNC
 
 
 def run_request_tick() -> None:
-    """Run a simulation tick on each request when in serverless mode (no background loop)."""
+    """Advance the simulation from a request when in serverless mode (no background loop).
+
+    Requests only offer a tick. The shared clock lets one through per
+    `SERVERLESS_TICK_SECONDS`, so the simulation does not run faster with more visitors.
+    """
     if not IS_SERVERLESS:
         return
+    from app.core.config import settings
     from app.core.database import SessionLocal
     from app.services import simulation as simulation_service
     try:
         db = SessionLocal()
         try:
-            simulation_service.tick(db)
+            simulation_service.tick_if_due(db, settings.serverless_tick_seconds)
         finally:
             db.close()
     except SQLAlchemyError as exc:

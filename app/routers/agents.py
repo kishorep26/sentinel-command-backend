@@ -1,13 +1,12 @@
-from datetime import datetime
-
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from sqlalchemy.exc import IntegrityError
 
 from app.core import runtime
 from app.core.database import DbSession
 from app.core.security import mutate_limit
-from app.models.models import AgentDB, IncidentDB, IncidentHistoryDB
+from app.models.models import AgentDB, IncidentDB
 from app.schemas.schemas import AgentOut
-from app.services.dispatch import INCIDENT_TYPE_MAP, haversine
+from app.services import dispatch as dispatch_service
 from app.websocket.manager import ws_manager
 
 router = APIRouter(tags=["agents"])
@@ -46,57 +45,42 @@ def get_agents(db: DbSession):
 
 @router.post("/assign-agent", dependencies=[Depends(mutate_limit)])
 def assign_agent(incident_id: int, db: DbSession):
-    incident = db.query(IncidentDB).filter(IncidentDB.id == incident_id).first()
+    # The incident row is locked first, so two manual assignments of the same incident, or an
+    # assignment and a resolve, take turns instead of each acting on what it read earlier.
+    incident = (
+        db.query(IncidentDB)
+        .filter(IncidentDB.id == incident_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
     if not incident:
-        from fastapi import HTTPException
-
         raise HTTPException(status_code=404, detail="Incident not found")
-
     if incident.assigned_agent_id:
+        db.rollback()
         return {
             "message": "Agent already assigned",
             "agent_id": incident.assigned_agent_id,
         }
+    if incident.status == "resolved":
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Incident is already resolved")
 
-    preferred_type = INCIDENT_TYPE_MAP.get(incident.type.lower(), "police")
-    available = (
-        db.query(AgentDB)
-        .filter(
-            AgentDB.status == "available",
-            AgentDB.type == preferred_type,
-        )
-        .all()
-        or db.query(AgentDB).filter(AgentDB.status == "available").all()
-    )
-
-    if not available:
-        from fastapi import HTTPException
-
-        raise HTTPException(status_code=404, detail="No available agents")
-
-    nearest = min(
-        available, key=lambda a: haversine(incident.lat, incident.lon, a.lat, a.lon)
-    )
-    dist = haversine(incident.lat, incident.lon, nearest.lat, nearest.lon)
-
-    incident.assigned_agent_id = nearest.id
-    nearest.status = "busy"
-    nearest.current_incident = str(incident.id)
-    nearest.decision = f"Manual assignment to {incident.type}"
-    nearest.response_time = dist * 2
-    nearest.total_responses += 1
-    nearest.updated_at = datetime.now()
-
-    db.add(
-        IncidentHistoryDB(
-            incident_id=incident.id,
-            agent_id=nearest.id,
-            event_type="agent_assigned",
-            description=f"Agent {nearest.name} manually assigned ({dist:.2f}km)",
-        )
-    )
-    db.commit()
-    return {"status": "assigned", "agent": _to_out(nearest)}
+    try:
+        chosen = dispatch_service.dispatch(db, incident, manual=True)
+        if chosen is None:
+            db.rollback()
+            raise HTTPException(status_code=404, detail="No available agents")
+        db.commit()
+    except IntegrityError:
+        # The database allows one dispatch per incident; a simultaneous one got in first.
+        db.rollback()
+        current = db.get(IncidentDB, incident_id)
+        return {
+            "message": "Agent already assigned",
+            "agent_id": current.assigned_agent_id if current else None,
+        }
+    return {"status": "assigned", "agent": _to_out(db.get(AgentDB, chosen.unit_id))}
 
 
 @router.websocket("/ws/updates")

@@ -2,9 +2,10 @@ import json
 
 from fastapi import WebSocket, WebSocketDisconnect
 from loguru import logger
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.models.models import AgentDB, IncidentDB, IncidentHistoryDB, StatsDB
+from app.models.models import AgentDB, DispatchDB, IncidentDB, IncidentHistoryDB
 
 
 class ConnectionManager:
@@ -32,10 +33,13 @@ class ConnectionManager:
         for ws in dead:
             self.disconnect(ws)
 
-    async def broadcast_state(self, db: Session) -> None:
-        if not self._connections:
-            return
+    @property
+    def has_clients(self) -> bool:
+        return bool(self._connections)
 
+    @staticmethod
+    def snapshot(db: Session) -> dict:
+        """The full state pushed to clients. It runs queries, so call it off the event loop."""
         incidents = db.query(IncidentDB).all()
         agents = db.query(AgentDB).all()
         history = db.query(IncidentHistoryDB).order_by(IncidentHistoryDB.timestamp.desc()).limit(50).all()
@@ -43,10 +47,9 @@ class ConnectionManager:
         active_count = sum(1 for i in incidents if i.status != "resolved")
         total = len(incidents)
         resolved = total - active_count
-        stats_row = db.query(StatsDB).first()
-        avg_rt = stats_row.average_response_time if stats_row else 0.0
+        avg_rt = db.query(func.avg(DispatchDB.distance_km)).scalar() or 0.0
 
-        payload = {
+        return {
             "incidents": [
                 {
                     "id": i.id,
@@ -101,8 +104,6 @@ class ConnectionManager:
                 for h in history
             ],
         }
-
-        await self.broadcast(payload)
 
 
 ws_manager = ConnectionManager()

@@ -1,11 +1,41 @@
+"""Choosing a unit for an incident, and the state changes around it.
+
+Requests arrive together, and the simulation tick runs beside them, so every change here is
+written as a statement the database can refuse:
+
+- A unit is claimed by locking its row with `SELECT ... FOR UPDATE SKIP LOCKED` while it is
+  still `available`. Two requests that pick the same unit both try; one gets the lock and the
+  unit, the other gets nothing back and moves to its next choice.
+- A claim never waits for a row lock. Whatever else holds unit rows (the tick takes all of
+  them, in id order) can wait for a claim, but a claim waits for nothing, so no two
+  transactions can end up waiting on each other. An earlier version claimed with a
+  conditional UPDATE and deadlocked against the tick: PostgreSQL keeps the row lock of an
+  UPDATE whose condition fails on re-check, so a claim that lost one unit still held its
+  lock while it waited for the next.
+- An incident is resolved with `UPDATE ... WHERE status <> 'resolved'`, so a repeated or
+  simultaneous resolve releases the unit and credits it once.
+- Counters are incremented in SQL (`total_responses = total_responses + 1`), never read and
+  written back.
+"""
+
 import math
 import random
+import time
+import uuid
+from dataclasses import dataclass
 from datetime import datetime
 
 from loguru import logger
+from sqlalchemy import case, select, update
 from sqlalchemy.orm import Session
 
-from app.models.models import AgentDB, IncidentDB, IncidentHistoryDB, StatsDB
+from app.models.models import (
+    AgentDB,
+    DispatchDB,
+    IncidentDB,
+    IncidentHistoryDB,
+    StatsDB,
+)
 
 INCIDENT_TYPE_MAP: dict[str, str] = {
     "fire": "fire",
@@ -21,6 +51,11 @@ INCIDENT_TYPE_MAP: dict[str, str] = {
 }
 
 AGENT_ICONS = {"fire": "🚒", "medical": "🚑", "police": "🚓"}
+MINUTES_PER_KM = 2  # simulated travel time
+# Free units can all be locked for a few milliseconds (by the tick, or by a claim that is about
+# to fail elsewhere). Look again this many times before activating a reserve unit.
+CLAIM_ROUNDS = 3
+CLAIM_PAUSE_S = 0.01
 
 
 def haversine(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -32,65 +67,243 @@ def haversine(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
-def assign_agent(incident: IncidentDB, db: Session) -> AgentDB | None:
-    preferred_type = INCIDENT_TYPE_MAP.get(incident.type.lower(), "police")
+@dataclass(frozen=True)
+class Candidate:
+    unit_id: int
+    name: str
+    distance_km: float
+    cost: float
+    stressed: bool
 
-    available = db.query(AgentDB).filter(
-        AgentDB.status == "available",
-        AgentDB.type == preferred_type,
-    ).all()
 
-    if not available:
-        logger.warning("No {t} units available — activating reserve", t=preferred_type)
-        reserve = AgentDB(
-            name=f"Reserve {preferred_type.title()} {random.randint(100, 999)}",
-            type=preferred_type,
-            icon=AGENT_ICONS.get(preferred_type, "🚨"),
-            status="available",
-            lat=incident.lat + random.uniform(-0.01, 0.01),
-            lon=incident.lon + random.uniform(-0.01, 0.01),
-            fuel=100.0,
-            stress=0.0,
-            role="reserve_unit",
-            status_message="Activated from Reserve",
+def rank(incident: IncidentDB, units: list[AgentDB]) -> list[Candidate]:
+    """Free units, best first: distance, with a penalty for crew stress and low fuel."""
+    ranked = []
+    for unit in units:
+        distance = haversine(incident.lat, incident.lon, unit.lat, unit.lon)
+        cost = distance + unit.stress * 0.05 + (100 - unit.fuel) * 0.05
+        ranked.append(Candidate(unit.id, unit.name, distance, cost, unit.stress > 60))
+    return sorted(ranked, key=lambda c: (c.cost, c.unit_id))
+
+
+def _claim(db: Session, incident: IncidentDB, choice: Candidate, decision: str) -> bool:
+    """Take the unit if it is free and nobody holds its row. Never waits."""
+    held = db.execute(
+        select(AgentDB.id)
+        .where(AgentDB.id == choice.unit_id, AgentDB.status == "available")
+        .with_for_update(skip_locked=True)
+    ).scalar_one_or_none()
+    if held is None:
+        return False  # taken, or locked by someone who is about to take or update it
+    db.execute(
+        update(AgentDB)
+        .where(AgentDB.id == choice.unit_id, AgentDB.status == "available")
+        .values(
+            status="busy",
+            current_incident=str(incident.id),
+            decision=decision,
+            response_time=choice.distance_km * MINUTES_PER_KM,
+            total_responses=AgentDB.total_responses + 1,
+            updated_at=datetime.now(),
+            status_message=f"Responding to Incident #{incident.id}",
         )
-        db.add(reserve)
-        db.flush()
-        available = [reserve]
-
-    candidates = [
-        (haversine(incident.lat, incident.lon, a.lat, a.lon), a)
-        for a in available
-    ]
-    candidates.sort(key=lambda x: x[0] + x[1].stress * 0.05 + (100 - x[1].fuel) * 0.05)
-    distance, agent = candidates[0]
-
-    urgency = "HIGH" if incident.type in ("fire", "crime") else "MED"
-    reason = (
-        "RESERVE_ACTIVATION" if agent.role == "reserve_unit"
-        else "STRESSED_ASSIGNMENT" if agent.stress > 60
-        else "OPTIMAL"
+        .execution_options(synchronize_session=False)
     )
-    decision_log = f"Sector Deployment | {agent.name} | PRIORITY:{urgency} | {reason}"
+    db.expire(db.get(AgentDB, choice.unit_id))  # the session's copy still says "available"
+    return True
 
-    incident.assigned_agent_id = agent.id
-    agent.status = "busy"
-    agent.current_incident = str(incident.id)
-    agent.decision = decision_log
-    agent.response_time = distance * 2
-    agent.total_responses += 1
-    agent.updated_at = datetime.now()
-    agent.status_message = f"Responding to Incident #{incident.id}"
 
-    db.add(IncidentHistoryDB(
-        incident_id=incident.id,
-        agent_id=agent.id,
-        event_type="agent_dispatched",
-        description=f"{decision_log} - Distance: {distance:.1f}km",
-    ))
+def _activate_reserve(
+    db: Session, incident: IncidentDB, unit_type: str, urgency: str
+) -> Candidate:
+    """A new unit near the incident, created already busy with it, so nobody else can take it."""
+    lat = incident.lat + random.uniform(-0.01, 0.01)
+    lon = incident.lon + random.uniform(-0.01, 0.01)
+    distance = haversine(incident.lat, incident.lon, lat, lon)
+    reserve = AgentDB(
+        name=f"reserve-{uuid.uuid4().hex}",  # replaced below: the final name holds the row id
+        type=unit_type,
+        icon=AGENT_ICONS.get(unit_type, "🚨"),
+        status="busy",
+        current_incident=str(incident.id),
+        lat=lat,
+        lon=lon,
+        fuel=100.0,
+        stress=0.0,
+        role="reserve_unit",
+        response_time=distance * MINUTES_PER_KM,
+        total_responses=1,
+        status_message=f"Responding to Incident #{incident.id}",
+    )
+    db.add(reserve)
+    db.flush()
+    reserve.name = f"Reserve {unit_type.title()} {reserve.id}"
+    reserve.decision = (
+        f"Sector Deployment | {reserve.name} | PRIORITY:{urgency} | RESERVE_ACTIVATION"
+    )
+    return Candidate(reserve.id, reserve.name, distance, distance, False)
 
-    logger.info("Agent {n} dispatched to incident {id} ({d:.1f}km)", n=agent.name, id=incident.id, d=distance)
-    return agent
+
+def dispatch(db: Session, incident: IncidentDB, *, manual: bool = False) -> Candidate | None:
+    """Assign the best free unit to `incident`, inside the caller's transaction.
+
+    Automatic dispatch takes a unit of the incident's type and activates a reserve unit when
+    none can be claimed. A manual assignment may fall back to a unit of another type and
+    returns None when every unit is taken.
+    """
+    unit_type = INCIDENT_TYPE_MAP.get(incident.type.lower(), "police")
+    urgency = "HIGH" if incident.type in ("fire", "crime") else "MED"
+    free = select(AgentDB).where(AgentDB.status == "available").execution_options(
+        populate_existing=True
+    )
+
+    chosen: Candidate | None = None
+    reason = "MANUAL" if manual else "OPTIMAL"
+    for attempt in range(CLAIM_ROUNDS):
+        pools = [db.scalars(free.where(AgentDB.type == unit_type)).all()]
+        if manual:
+            pools.append(db.scalars(free.where(AgentDB.type != unit_type)).all())
+        choices = [c for pool in pools for c in rank(incident, list(pool))]
+        for choice in choices:
+            if manual:
+                decision = f"Manual assignment to {incident.type}"
+            else:
+                reason = "STRESSED_ASSIGNMENT" if choice.stressed else "OPTIMAL"
+                decision = f"Sector Deployment | {choice.name} | PRIORITY:{urgency} | {reason}"
+            if _claim(db, incident, choice, decision):
+                chosen = choice
+                break
+        if chosen is not None or not choices:
+            break
+        # Units looked free and every claim came back empty: their rows are locked right
+        # now. Most are about to be free again (the tick) or gone (another claim).
+        time.sleep(CLAIM_PAUSE_S * (attempt + 1))
+
+    if chosen is None:
+        if manual:
+            return None
+        logger.warning("No {t} units available — activating reserve", t=unit_type)
+        chosen = _activate_reserve(db, incident, unit_type, urgency)
+        reason = "RESERVE_ACTIVATION"
+
+    incident.assigned_agent_id = chosen.unit_id
+    db.add(
+        DispatchDB(
+            incident_id=incident.id,
+            agent_id=chosen.unit_id,
+            distance_km=chosen.distance_km,
+            reason=reason,
+        )
+    )
+    if manual:
+        event = "agent_assigned"
+        told = f"Agent {chosen.name} manually assigned ({chosen.distance_km:.2f}km)"
+    else:
+        event = "agent_dispatched"
+        told = (
+            f"Sector Deployment | {chosen.name} | PRIORITY:{urgency} | {reason}"
+            f" - Distance: {chosen.distance_km:.1f}km"
+        )
+    db.add(
+        IncidentHistoryDB(
+            incident_id=incident.id, agent_id=chosen.unit_id, event_type=event, description=told
+        )
+    )
+    logger.info(
+        "Agent {n} dispatched to incident {id} ({d:.1f}km)",
+        n=chosen.name,
+        id=incident.id,
+        d=chosen.distance_km,
+    )
+    return chosen
+
+
+def open_incident(
+    db: Session, incident_type: str, description: str, lat: float, lon: float
+) -> IncidentDB:
+    """Record an incident and send a unit, as one transaction."""
+    now = datetime.now()
+    incident = IncidentDB(
+        type=incident_type,
+        description=description,
+        status="active",
+        lat=lat,
+        lon=lon,
+        timestamp=now,
+        created_at=now,
+    )
+    db.add(incident)
+    db.flush()
+    dispatch(db, incident)
+    db.commit()
+    db.refresh(incident)
+    return incident
+
+
+def release_unit(
+    db: Session, incident: IncidentDB, decision: str, *, completed: bool
+) -> AgentDB | None:
+    """Free the unit that was working `incident`, if it still is. Inside the caller's transaction.
+
+    The unit is matched on `current_incident`, so a late or repeated call cannot free a unit
+    that has since been sent somewhere else.
+    """
+    if incident.assigned_agent_id is None:
+        return None
+    values: dict = {
+        "status": "available",
+        "current_incident": None,
+        "decision": decision,
+        "status_message": "Patrolling sector",
+    }
+    if completed:
+        values["successful_responses"] = AgentDB.successful_responses + 1
+        values["stress"] = case((AgentDB.stress > 20, AgentDB.stress - 20), else_=0.0)
+    released = db.execute(
+        update(AgentDB)
+        .where(
+            AgentDB.id == incident.assigned_agent_id,
+            AgentDB.current_incident == str(incident.id),
+        )
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
+    if released.rowcount != 1:
+        return None
+    unit = db.get(AgentDB, incident.assigned_agent_id)
+    if unit is not None:
+        db.refresh(unit)
+    return unit
+
+
+def resolve_incident(db: Session, incident_id: int) -> IncidentDB | None:
+    """Mark the incident resolved and free its unit. Safe to call twice or at the same moment:
+    only the call that changes the status releases and credits the unit."""
+    incident = db.get(IncidentDB, incident_id)
+    if incident is None:
+        return None
+    won = db.execute(
+        update(IncidentDB)
+        .where(IncidentDB.id == incident_id, IncidentDB.status != "resolved")
+        .values(status="resolved")
+        .execution_options(synchronize_session=False)
+    )
+    if won.rowcount == 1:
+        unit = release_unit(
+            db, incident, "Mission Complete - Returning to Patrol", completed=True
+        )
+        if unit is not None:
+            db.add(
+                IncidentHistoryDB(
+                    incident_id=incident_id,
+                    agent_id=unit.id,
+                    event_type="mission_complete",
+                    description=f"Incident resolved by {unit.name}. Safety score increased.",
+                )
+            )
+    db.commit()
+    db.refresh(incident)
+    return incident
 
 
 def seed_agents(db: Session) -> None:
@@ -107,14 +320,16 @@ def seed_agents(db: Session) -> None:
     ]
     for name, atype, icon in agents_data:
         if not db.query(AgentDB).filter(AgentDB.name == name).first():
-            db.add(AgentDB(
-                name=name,
-                type=atype,
-                icon=icon,
-                status="available",
-                lat=center_lat + random.uniform(-0.02, 0.02),
-                lon=center_lon + random.uniform(-0.02, 0.02),
-            ))
+            db.add(
+                AgentDB(
+                    name=name,
+                    type=atype,
+                    icon=icon,
+                    status="available",
+                    lat=center_lat + random.uniform(-0.02, 0.02),
+                    lon=center_lon + random.uniform(-0.02, 0.02),
+                )
+            )
     db.commit()
     logger.info("Agents seeded")
 

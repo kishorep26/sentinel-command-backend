@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     api_key: str = "sentinel-dev-key"
     cors_origins: Any = "http://localhost:3000"
     simulation_tick_seconds: int = 30
+    # Serverless has no background loop: requests offer a tick, at most one per this many
+    # seconds runs. The dashboard polls every 8 s.
+    serverless_tick_seconds: float = 4.0
     auto_resolve_hours: int = 2  # stale incidents auto-resolve after this many hours
     # Clerk — set CLERK_ISSUER to your Clerk frontend API URL, e.g.:
     # https://<your-clerk-subdomain>.clerk.accounts.dev
