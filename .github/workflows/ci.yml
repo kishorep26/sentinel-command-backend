@@ -10,6 +10,23 @@ jobs:
   test:
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sentinel_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      POSTGRES_URL: postgresql+psycopg://postgres:postgres@localhost:5432/sentinel_test
+
     steps:
       - uses: actions/checkout@v7
 
@@ -23,14 +40,47 @@ jobs:
         run: pip install -r requirements-dev.txt
 
       - name: Lint with ruff
-        run: ruff check app/ tests/ migrations/ index.py
+        run: ruff check app/ tests/ migrations/ loadtest/ index.py
 
       - name: Audit dependencies
         run: pip-audit -r requirements.txt
 
-      - name: Run tests
+      - name: Migrations build the schema the models describe
         env:
-          DATABASE_URL: "sqlite:///:memory:"
+          DATABASE_URL: ${{ env.POSTGRES_URL }}
           GROQ_API_KEY: "test-key"
           API_KEY: "test-api-key"
-        run: pytest -v --tb=short
+        run: |
+          alembic upgrade head
+          alembic check
+
+      - name: Run tests (SQLite, and the race tests on PostgreSQL)
+        env:
+          DATABASE_URL: "sqlite:///:memory:"
+          SENTINEL_TEST_DATABASE_URL: ${{ env.POSTGRES_URL }}
+          GROQ_API_KEY: "test-key"
+          API_KEY: "test-api-key"
+        run: pytest -v --tb=short -rs
+
+      # Four API processes, a one-second simulation tick, and 1,000 requests arriving 32 at a
+      # time. The load test exits 1 if a unit was dispatched twice, a response held another
+      # request's incident, a counter drifted, or any request got a 5xx or no answer.
+      - name: Concurrent dispatch gate
+        env:
+          DATABASE_URL: ${{ env.POSTGRES_URL }}
+          API_KEY: "race-key"
+          GROQ_API_KEY: ""
+          RATE_LIMIT_ENABLED: "false"
+          INCIDENTS_PER_HOUR_CAP: "100000000"
+          SIMULATION_TICK_SECONDS: "1"
+        run: |
+          uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 4 --log-level warning > api.log 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -sf http://127.0.0.1:8000/health > /dev/null && break
+            sleep 0.5
+          done
+          status=0
+          python -m loadtest.race --base http://127.0.0.1:8000 --db "$DATABASE_URL" \
+            --api-key "$API_KEY" --reports 600 --concurrency 32 || status=$?
+          cat api.log
+          exit "$status"
