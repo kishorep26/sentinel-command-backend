@@ -1,0 +1,91 @@
+# Each alert is a failure this system has actually shown, or one hop of the pipeline stopping.
+groups:
+  - name: api
+    rules:
+      # 99.9% of requests answered without a 5xx. Fires when the error budget is being spent
+      # 14.4 times too fast over both the last hour and the last five minutes: fast enough
+      # to matter, and still happening.
+      - alert: ErrorBudgetBurningFast
+        expr: |
+          (
+            sum(rate(sentinel_http_requests_total{status=~"5.."}[5m]))
+              / sum(rate(sentinel_http_requests_total[5m])) > 14.4 * 0.001
+          ) and (
+            sum(rate(sentinel_http_requests_total{status=~"5.."}[1h]))
+              / sum(rate(sentinel_http_requests_total[1h])) > 14.4 * 0.001
+          )
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: More than 1.44% of requests are failing with a 5xx.
+
+      - alert: RequestsSlow
+        expr: |
+          histogram_quantile(
+            0.99, sum by (le) (rate(sentinel_http_request_duration_seconds_bucket[5m]))
+          ) > 2
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: The slowest 1% of requests take more than 2 seconds.
+
+      # A pool with nothing left makes every request wait for a connection. That is how a
+      # blocked worker once froze for 30 seconds; this warns before the last one is taken.
+      - alert: ConnectionPoolNearlyExhausted
+        expr: sentinel_db_pool_in_use / sentinel_db_pool_capacity > 0.8
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: More than 80% of the database connections are in use.
+
+      - alert: SimulationNotAdvancing
+        expr: increase(sentinel_ticks_total{ran="yes"}[5m]) == 0
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: No API process has run a simulation tick for 5 minutes.
+
+  - name: pipeline
+    rules:
+      - alert: RelayDown
+        expr: up{job="relay"} == 0
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: The relay is not running. Events are piling up in the outbox.
+
+      - alert: EventsNotBeingPublished
+        expr: sentinel_outbox_oldest_waiting_seconds > 30
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: The oldest unpublished event has waited over 30 seconds. Is the broker reachable?
+
+      - alert: ProjectorDown
+        expr: up{job="projector"} == 0
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: The projector is not running. The operations view is going stale.
+
+      - alert: ProjectorFallingBehind
+        expr: sum(sentinel_projector_lag) > 1000
+        for: 2m
+        labels:
+          severity: ticket
+        annotations:
+          summary: More than 1,000 events in the topic have not been applied yet.
+
+      - alert: EventsDeadLettered
+        expr: increase(sentinel_projector_events_total{result="dead_letter"}[10m]) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: The projector set aside events it could not apply. Read the dead-letter topic.
