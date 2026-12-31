@@ -33,6 +33,7 @@ import random
 import statistics
 import time
 from collections import Counter
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -46,11 +47,26 @@ ICONS = {"fire": "🚒", "medical": "🚑", "police": "🚓"}
 def reset(db_url: str, units_per_type: int) -> None:
     engine = create_engine(db_url)
     with engine.begin() as conn:
+
+        def exists(table: str) -> bool:
+            return bool(conn.execute(text("SELECT to_regclass(:t)"), {"t": table}).scalar())
+
+        if exists("event_epoch"):
+            # As the API's own reset does, and first: events still on their way describe
+            # the data that is about to go, and must not be mistaken for the new data.
+            conn.execute(text("UPDATE event_epoch SET epoch = epoch + 1"))
+            conn.execute(
+                text(
+                    "INSERT INTO outbox (epoch, key, type, payload, created_at) "
+                    "SELECT epoch, 'system', 'system.reset', '{}', :now FROM event_epoch"
+                ),
+                {"now": datetime.now(UTC).replace(tzinfo=None)},
+            )
+            conn.execute(text("SELECT pg_notify('sentinel_outbox', '')"))
         for table in ("incident_history", "incidents", "agents", "stats"):
             conn.execute(text(f"DELETE FROM {table}"))
-        for table in ("outbox", "hourly_quota", "sim_clock"):
-            exists = conn.execute(text("SELECT to_regclass(:t)"), {"t": table}).scalar()
-            if exists:
+        for table in ("dispatches", "hourly_quota", "sim_clock"):
+            if exists(table):
                 conn.execute(text(f"DELETE FROM {table}"))
         conn.execute(
             text(
@@ -135,7 +151,11 @@ def _percentiles(samples: list[float]) -> dict[str, float]:
     }
 
 
-async def run(args: argparse.Namespace) -> dict[str, Any]:
+async def run(
+    args: argparse.Namespace, answered: dict[int, datetime] | None = None
+) -> dict[str, Any]:
+    """Send the load and count what broke. `answered`, when given, is filled with the moment
+    (UTC, as the server stores it) each report's response arrived, by incident id."""
     rng = random.Random(args.seed)
     headers = {"x-api-key": args.api_key}
     gate = asyncio.Semaphore(args.concurrency)
@@ -177,7 +197,11 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             rows = resp.json()
             if len(rows) != 1 or rows[0]["description"] != token:
                 wrong_response += 1
-            created.extend(r["id"] for r in rows if r["description"] == token)
+            mine = [r["id"] for r in rows if r["description"] == token]
+            created.extend(mine)
+            if answered is not None:
+                now = datetime.now(UTC).replace(tzinfo=None)
+                answered.update(dict.fromkeys(mine, now))
 
         async def resolve(incident_id: int) -> None:
             async with gate:
