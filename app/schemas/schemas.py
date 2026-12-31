@@ -1,6 +1,22 @@
 from datetime import datetime
+from typing import Annotated
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, PlainSerializer, field_validator
+
+
+def with_offset(value: datetime) -> datetime:
+    """Attach the server's UTC offset to a time stored without one.
+
+    The tables hold `datetime.now()`: the server's local time, no zone. Sent like that, a
+    browser reads it in its own zone, so a visitor seven hours west of the server saw every
+    time seven hours late. With the offset the instant is unambiguous.
+    """
+    return value.astimezone() if value.tzinfo is None else value
+
+
+ServerTime = Annotated[
+    datetime, PlainSerializer(lambda value: with_offset(value).isoformat(), return_type=str)
+]
 
 
 class IncidentLoc(BaseModel):
@@ -35,7 +51,7 @@ class IncidentOut(BaseModel):
     location: IncidentLoc
     description: str
     status: str
-    timestamp: datetime
+    timestamp: ServerTime
 
     model_config = {"from_attributes": True}
 
@@ -52,7 +68,7 @@ class AgentOut(BaseModel):
     efficiency: float
     total_responses: int
     successful_responses: int
-    updated_at: datetime | None = None
+    updated_at: ServerTime | None = None
     lat: float
     lon: float
     fuel: float
@@ -80,7 +96,7 @@ class IncidentHistoryOut(BaseModel):
     agent_id: int | None = None
     event_type: str
     description: str
-    timestamp: datetime
+    timestamp: ServerTime
 
     model_config = {"from_attributes": True}
 

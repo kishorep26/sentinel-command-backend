@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core import metrics
 from app.models.models import AgentDB, DispatchDB, IncidentDB, IncidentHistoryDB
+from app.schemas.schemas import with_offset
 
 
 class ConnectionManager:
@@ -60,7 +61,7 @@ class ConnectionManager:
                     "location": {"lat": i.lat, "lon": i.lon},
                     "description": i.description,
                     "status": i.status,
-                    "timestamp": (i.created_at or i.timestamp).isoformat(),
+                    "timestamp": with_offset(i.created_at or i.timestamp).isoformat(),
                 }
                 for i in incidents
             ],
@@ -77,7 +78,7 @@ class ConnectionManager:
                     "efficiency": a.efficiency,
                     "total_responses": a.total_responses,
                     "successful_responses": a.successful_responses,
-                    "updated_at": a.updated_at.isoformat() if a.updated_at else None,
+                    "updated_at": with_offset(a.updated_at).isoformat() if a.updated_at else None,
                     "lat": a.lat,
                     "lon": a.lon,
                     "fuel": a.fuel,
@@ -102,7 +103,7 @@ class ConnectionManager:
                     "agent_id": h.agent_id,
                     "event_type": h.event_type,
                     "description": h.description,
-                    "timestamp": h.timestamp.isoformat(),
+                    "timestamp": with_offset(h.timestamp).isoformat(),
                 }
                 for h in history
             ],

@@ -370,7 +370,7 @@ docker compose up --build     # API on http://localhost:8000
 
 ```bash
 ruff check app/ tests/ migrations/ loadtest/ index.py
-pytest                        # 81 tests on in-memory SQLite, no network; 8 race tests need PostgreSQL
+pytest                        # 84 tests on in-memory SQLite, no network; 8 race tests need PostgreSQL
 ```
 
 ## Layout
