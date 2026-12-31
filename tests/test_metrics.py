@@ -1,8 +1,9 @@
 """What the API reports about itself at /metrics."""
 
-from prometheus_client import REGISTRY
+from prometheus_client import REGISTRY, CollectorRegistry
 
 from app.core import runtime
+from app.events import metrics as worker_metrics
 from app.models.models import AgentDB
 from app.services import dispatch as dispatch_service
 from tests.conftest import AUTH_HEADERS
@@ -77,3 +78,28 @@ def test_metrics_are_not_served_from_a_serverless_instance(client, monkeypatch):
     assert client.get("/metrics").status_code == 200
     monkeypatch.setattr(runtime, "IS_SERVERLESS", True)
     assert client.get("/metrics").status_code == 404
+
+
+def test_the_relay_and_the_projector_serve_only_their_own_metrics():
+    """They import the API's modules, so the default registry holds the API's metrics at
+    zero. Served from the workers, those made "no simulation tick for 5 minutes" fire for
+    the relay and the projector on a healthy system."""
+    relay, projector = CollectorRegistry(), CollectorRegistry()
+    worker_metrics.RelayMetrics(relay).published(3, waiting=0, oldest_seconds=0.0)
+    worker_metrics.ProjectorMetrics(projector).handled(applied=3, dead=0, delays=[0.01])
+
+    assert {family.name for family in relay.collect()} == {
+        "sentinel_outbox_published",
+        "sentinel_outbox_publish_failures",
+        "sentinel_outbox_waiting",
+        "sentinel_outbox_oldest_waiting_seconds",
+    }
+    assert {family.name for family in projector.collect()} == {
+        "sentinel_projector_events",
+        "sentinel_projector_lag",
+        "sentinel_projector_delay_seconds",
+    }
+    assert relay.get_sample_value("sentinel_outbox_published_total") == 3
+    dead = {"result": "dead_letter"}
+    assert projector.get_sample_value("sentinel_projector_events_total", dead) == 0
+    assert REGISTRY.get_sample_value("sentinel_outbox_published_total") is None

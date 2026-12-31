@@ -101,6 +101,20 @@ def backlog(db: Session) -> tuple[int, float]:
     return waiting, max(age, 0.0)
 
 
+def _backlog_after_failure(db: Session) -> tuple[int, float] | None:
+    """The backlog after a batch failed, or None when the database cannot be asked.
+
+    The backlog is what tells an operator that events are stuck, and a batch that fails is
+    when it grows. Reporting it only after a batch that worked left it at zero for as long
+    as the broker was down.
+    """
+    try:
+        db.rollback()
+        return backlog(db)
+    except SQLAlchemyError:
+        return None
+
+
 def prune(db: Session) -> int:
     """Forget events that were published long ago."""
     cutoff = outbox.utcnow() - KEEP_PUBLISHED
@@ -209,7 +223,7 @@ def run(stop: threading.Event, publisher: Publisher, session_factory, url, metri
                     pause = min(max(pause * 2, 0.5), 10.0)
                     logger.warning("Relay will retry in {s:.1f}s: {e}", s=pause, e=exc)
                     if metrics is not None:
-                        metrics.failed()
+                        metrics.failed(_backlog_after_failure(db))
                     stop.wait(pause)
                     continue
             if published < BATCH:

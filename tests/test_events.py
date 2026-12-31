@@ -8,13 +8,16 @@ the same things against a real Kafka while processes are being killed.
 
 import json
 import random
+import threading
 from datetime import datetime, timedelta
 
 import pytest
+from prometheus_client import CollectorRegistry
 from sqlalchemy.exc import DataError, OperationalError
 
 from app.core.config import settings
 from app.events import consumer, outbox, projector, relay
+from app.events import metrics as worker_metrics
 from app.events.projector import Event, MalformedEvent
 from app.models.models import (
     AgentDB,
@@ -25,7 +28,7 @@ from app.models.models import (
 )
 from app.services import dispatch as dispatch_service
 from app.services import simulation
-from tests.conftest import AUTH_HEADERS, _TestSession
+from tests.conftest import _TEST_ENGINE, AUTH_HEADERS, _TestSession
 
 HERE = {"lat": 40.78, "lon": -73.97}
 
@@ -274,6 +277,28 @@ def test_a_relay_that_dies_after_publishing_publishes_the_batch_again(
     assert relay.drain_once(db, broker) == 2
     assert broker.batches[0] == broker.batches[1]  # delivered twice, which apply() absorbs
     assert _project(db, _events(db) * 2) == _project(db, _events(db))
+
+
+def test_a_broker_that_is_down_shows_as_a_backlog(client, db, events_on):
+    """The backlog is what the stuck-events alert reads. It used to be reported only after
+    a batch that worked, so it stayed at zero for exactly as long as the broker was down."""
+    for _ in range(2):
+        _report(client)
+    stop = threading.Event()
+
+    class Down:
+        def publish(self, _events) -> None:
+            stop.set()  # one failed batch is enough
+            raise relay.PublishFailed("broker is down")
+
+    registry = CollectorRegistry()
+    metrics = worker_metrics.RelayMetrics(registry)
+    relay.run(stop, Down(), _TestSession, _TEST_ENGINE.url, metrics)
+
+    assert registry.get_sample_value("sentinel_outbox_publish_failures_total") == 1
+    assert registry.get_sample_value("sentinel_outbox_waiting") == 4
+    assert registry.get_sample_value("sentinel_outbox_oldest_waiting_seconds") > 0
+    assert relay.backlog(db)[0] == 4  # and nothing was marked as published
 
 
 def test_published_events_are_forgotten_after_a_day(client, db, events_on):
