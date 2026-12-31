@@ -6,13 +6,14 @@ import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from sqlalchemy import text
 
 from app.core import telemetry
 from app.core.config import settings
 from app.events import consumer, relay
 from app.events.projector import Event
 from app.models.models import IncidentFactDB, OutboxDB
-from tests.conftest import AUTH_HEADERS, _TestSession
+from tests.conftest import _TEST_ENGINE, AUTH_HEADERS, _TestSession
 
 HERE = {"lat": 40.78, "lon": -73.97}
 
@@ -125,3 +126,30 @@ def test_tracing_off_costs_nothing_and_changes_nothing(client, db, monkeypatch):
     broker = Broker()
     relay.drain_once(db, broker)
     assert all("traceparent" not in e.to_wire() for e in broker.events)
+
+
+def test_database_statements_join_the_trace(db):
+    """The SQLAlchemy instrumentation itself, which the `spans` fixture leaves out.
+
+    It wraps create_async_engine, so it imports sqlalchemy.ext.asyncio, which needs greenlet.
+    Without greenlet installed, turning tracing on stopped the API and the projector at
+    startup; that showed up the first time the containers ran with a trace endpoint set.
+    """
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    assert telemetry.setup("test", engine=_TEST_ENGINE, provider=provider)
+    try:
+        with telemetry.span("dispatch"):
+            db.execute(text("select 1"))
+    finally:
+        telemetry.shutdown()
+
+    finished = exporter.get_finished_spans()
+    (dispatch,) = [s for s in finished if s.name == "dispatch"]
+    (statement,) = [s for s in finished if s.attributes.get("db.statement") == "select 1"]
+    assert statement.parent.span_id == dispatch.context.span_id
+
+    exporter.clear()
+    db.execute(text("select 1"))
+    assert exporter.get_finished_spans() == ()  # shutdown took the instrumentation off again

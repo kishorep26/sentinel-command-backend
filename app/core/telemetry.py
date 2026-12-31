@@ -27,6 +27,7 @@ from loguru import logger
 _tracer: Any = None
 _propagator: Any = None
 _provider: Any = None
+_sqlalchemy: Any = None
 
 
 def enabled() -> bool:
@@ -38,7 +39,7 @@ def setup(service: str, *, engine=None, provider=None) -> bool:
 
     `provider` is for tests, which collect spans in memory instead of exporting them.
     """
-    global _tracer, _propagator, _provider
+    global _tracer, _propagator, _provider, _sqlalchemy
     if enabled():
         return True
     if provider is None:
@@ -63,7 +64,8 @@ def setup(service: str, *, engine=None, provider=None) -> bool:
     if engine is not None:
         from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 
-        SQLAlchemyInstrumentor().instrument(engine=engine, tracer_provider=provider)
+        _sqlalchemy = SQLAlchemyInstrumentor()
+        _sqlalchemy.instrument(engine=engine, tracer_provider=provider)
     logger.info("Tracing on for {s}", s=service)
     return True
 
@@ -81,8 +83,10 @@ def instrument_app(app) -> None:
 
 def shutdown() -> None:
     """For tests: back to off."""
-    global _tracer, _propagator, _provider
-    _tracer = _propagator = _provider = None
+    global _tracer, _propagator, _provider, _sqlalchemy
+    if _sqlalchemy is not None:
+        _sqlalchemy.uninstrument()
+    _tracer = _propagator = _provider = _sqlalchemy = None
 
 
 @contextmanager

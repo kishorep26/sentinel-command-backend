@@ -6,3 +6,7 @@ opentelemetry-sdk==1.46.2
 opentelemetry-exporter-otlp-proto-http==1.46.2
 opentelemetry-instrumentation-fastapi==0.67b2
 opentelemetry-instrumentation-sqlalchemy==0.67b2
+# The SQLAlchemy instrumentation wraps create_async_engine, so it imports
+# sqlalchemy.ext.asyncio, which needs greenlet. SQLAlchemy 2.1 no longer installs it by
+# default; without it the API and the projector stop at startup as soon as tracing is on.
+greenlet==3.5.6
